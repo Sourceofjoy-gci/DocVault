@@ -3,7 +3,7 @@
 from datetime import timedelta, datetime
 from typing import Any
 
-import jwt
+from jose import jwt
 from passlib.context import CryptContext
 
 from app.config import settings
@@ -30,7 +30,7 @@ def decode_access_token(token: str) -> dict | None:
     try:
         payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
         return payload
-    except jwt.PyJWTError:
+    except jwt.JWTError:
         return None
 
 
