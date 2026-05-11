@@ -1,28 +1,27 @@
 """Pytest configuration and fixtures."""
 
 import pytest
-import asyncio
+import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 
 from app.main import app
-from app.db.session import engine, async_session_maker
-from app.models import Base
+from app.db.session import async_session_maker
+from app.models import Base, User
+from sqlalchemy import delete
 
 
-@pytest.fixture(scope="session")
-def event_loop():
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
+@pytest_asyncio.fixture(scope="function")
+async def client(db_session):
+    """HTTP client with clean user table before each test."""
+    # Clean users table before test
+    await db_session.execute(delete(User))
+    await db_session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        yield ac
 
 
-@pytest.fixture(scope="function")
+@pytest_asyncio.fixture(scope="function")
 async def db_session():
     async with async_session_maker() as session:
         yield session
-
-
-@pytest.fixture(scope="function")
-async def client():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        yield ac
