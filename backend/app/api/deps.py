@@ -1,7 +1,9 @@
 """API dependency injection."""
 
+import datetime
+import hashlib
 from uuid import UUID
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import decode_access_token
 from app.db.session import async_session_maker
 from app.models import User
+import app.models as models
 
 security = HTTPBearer()
 
@@ -22,13 +25,32 @@ async def get_db() -> AsyncSession:
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db)
 ) -> User:
     token = credentials.credentials
     payload = decode_access_token(token)
     if not payload:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token")
+        if not token.startswith("dv_"):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token")
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        token_result = await db.execute(select(models.ApiToken).where(models.ApiToken.token_hash == token_hash))
+        api_token = token_result.scalar_one_or_none()
+        if not api_token or api_token.revoked_at is not None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid API token")
+        if api_token.expires_at and api_token.expires_at < datetime.datetime.utcnow():
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API token expired")
+        result = await db.execute(select(User).where(User.id == api_token.user_id))
+        user = result.scalar_one_or_none()
+        if not user:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
+        api_token.last_used_at = datetime.datetime.utcnow()
+        await db.commit()
+        request.state.auth_method = "api_token"
+        request.state.api_token_scopes = list(api_token.scopes or [])
+        request.state.api_token_id = str(api_token.id)
+        return user
     user_id = payload.get("sub")
     if not user_id:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token payload")
@@ -40,6 +62,8 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
+    request.state.auth_method = "jwt"
+    request.state.api_token_scopes = ["*"]
     return user
 
 

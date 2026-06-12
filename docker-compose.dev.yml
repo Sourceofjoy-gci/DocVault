@@ -1,0 +1,16 @@
+services:
+  api:
+    volumes:
+      - ./backend:/app
+    environment:
+      - FASTAPI_RELOAD=true
+  celery:
+    volumes:
+      - ./backend:/app
+  prometheus:
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+  grafana:
+    volumes:
+      - grafana_data:/var/lib/grafana

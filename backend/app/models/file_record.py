@@ -40,6 +40,15 @@ class FileRecord(Base):
     )
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     deleted_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lifecycle_state: Mapped[str] = mapped_column(String(50), default="active")
+    retention_category_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("retention_categories.id"), nullable=True
+    )
+    version_retention_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    version_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    barcode_value: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
+    barcode_format: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    barcode_detected_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     folder: Mapped["Folder"] = relationship(back_populates="files")
     uploaded_by_user: Mapped["User"] = relationship(back_populates="files")
@@ -49,6 +58,7 @@ class FileRecord(Base):
     metadata_values: Mapped[list["MetadataValue"]] = relationship(back_populates="file")
     tags: Mapped[list["Tag"]] = relationship(secondary=file_tags)
     legal_holds: Mapped[list["LegalHold"]] = relationship(back_populates="file")
+    stars: Mapped[list["FileStar"]] = relationship(back_populates="file")
 
 
 from app.models.folder import Folder
@@ -57,3 +67,4 @@ from app.models.file_version import FileVersion
 from app.models.metadata_value import MetadataValue
 from app.models.tag import Tag
 from app.models.legal_hold import LegalHold
+from app.models.file_star import FileStar

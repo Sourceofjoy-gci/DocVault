@@ -35,6 +35,10 @@ class User(Base):
     )
     file_versions: Mapped[list["FileVersion"]] = relationship(back_populates="created_by")
     legal_holds_placed: Mapped[list["LegalHold"]] = relationship(back_populates="placed_by")
+    granted_permissions: Mapped[list["ResourcePermission"]] = relationship(
+        back_populates="granted_by", foreign_keys="ResourcePermission.granted_by_id"
+    )
+    file_stars: Mapped[list["FileStar"]] = relationship(back_populates="user")
 
 
 from app.models.workspace import Workspace
@@ -47,3 +51,5 @@ from app.models.tag import Tag
 from app.models.audit_entry import AuditEntry
 from app.models.retention_category import RetentionCategory
 from app.models.legal_hold import LegalHold
+from app.models.resource_permission import ResourcePermission
+from app.models.file_star import FileStar

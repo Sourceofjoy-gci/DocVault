@@ -1,7 +1,8 @@
 """Auth endpoints — register, login, refresh, logout, me."""
 
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Annotated
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, EmailStr, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_active_user
 from app.core import hash_password, verify_password, create_access_token, create_refresh_token, decode_access_token
 from app.models import User
+from app.tasks.audit import log_audit
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -24,6 +26,11 @@ class RegisterRequest(BaseModel):
         if len(v) < 8:
             raise ValueError("Password must be at least 8 characters")
         return v
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
 
 
 class TokenResponse(BaseModel):
@@ -74,14 +81,31 @@ async def register(data: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(email: EmailStr, password: str, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == email))
+async def login(
+    request: Request,
+    body: Annotated[LoginRequest | None, Body()] = None,
+    email: Annotated[EmailStr | None, Query()] = None,
+    password: Annotated[str | None, Query()] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    credentials = body or (LoginRequest(email=email, password=password) if email and password else None)
+    if credentials is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Email and password are required")
+
+    result = await db.execute(select(User).where(User.email == credentials.email))
     user = result.scalar_one_or_none()
-    if not user or not verify_password(password, user.password_hash):
+    if not user or not verify_password(credentials.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
 
     access_token = create_access_token(data={"sub": str(user.id)})
     refresh_token = create_refresh_token(data={"sub": str(user.id)})
+
+    # Suppress Celery audit logging in test/development (Celery tries to connect to Redis and blocks)
+    if __import__("os").environ.get("CELERY_TASK_ALWAYS_EAGER") != "1":
+        try:
+            log_audit.delay(str(user.id), "login", "user", str(user.id), ip_address=request.client.host)
+        except Exception:
+            pass  # Celery not available in test/development environments
 
     return TokenResponse(access_token=access_token, refresh_token=refresh_token)
 

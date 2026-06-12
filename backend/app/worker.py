@@ -6,6 +6,7 @@ celery_app = Celery(
     "docuvault",
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
+    include=["app.tasks.audit", "app.tasks.files", "app.tasks.backups"],
 )
 
 celery_app.conf.update(
@@ -14,6 +15,9 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
+    task_track_started=True,
+    task_acks_late=True,
+    worker_prefetch_multiplier=1,
 )
 
 

@@ -18,6 +18,26 @@ from app.models.tag import Tag
 from app.models.audit_entry import AuditEntry
 from app.models.retention_category import RetentionCategory
 from app.models.legal_hold import LegalHold
+from app.models.group import Group
+from app.models.group_member import GroupMember
+from app.models.workspace_member import WorkspaceMember
+from app.models.resource_permission import ResourcePermission
+from app.models.file_star import FileStar
+from app.models.upload_session import UploadSession
+from app.models.upload_request import UploadRequest
+from app.models.indexing_job import IndexingJob
+from app.models.saved_search import SavedSearch
+from app.models.comment import Comment
+from app.models.notification import Notification
+from app.models.data_protection_policy import DataProtectionPolicy
+from app.models.disposition import DispositionRecord
+from app.models.quota import StorageQuota
+from app.models.api_token import ApiToken
+from app.models.webhook import WebhookEndpoint, WebhookDelivery
+from app.models.import_export_job import ImportExportJob
+from app.models.sync_device import SyncDevice
+from app.models.sync_event import SyncEvent
+from app.models.backup_job import BackupJob
 
 __all__ = [
     "Base",
@@ -33,4 +53,25 @@ __all__ = [
     "AuditEntry",
     "RetentionCategory",
     "LegalHold",
+    "Group",
+    "GroupMember",
+    "WorkspaceMember",
+    "ResourcePermission",
+    "FileStar",
+    "UploadSession",
+    "UploadRequest",
+    "IndexingJob",
+    "SavedSearch",
+    "Comment",
+    "Notification",
+    "DataProtectionPolicy",
+    "DispositionRecord",
+    "StorageQuota",
+    "ApiToken",
+    "WebhookEndpoint",
+    "WebhookDelivery",
+    "ImportExportJob",
+    "SyncDevice",
+    "SyncEvent",
+    "BackupJob",
 ]
