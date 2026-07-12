@@ -54,13 +54,20 @@ Verified in the isolated worktree on 2026-07-12:
 ## CI release-gate evidence
 
 - Workflow definition exists: `.github/workflows/release-gates.yml`
-- Intended required aggregate check: `Release gate` (remote enforcement pending).
-- Successful release-commit run URL: Pending first remote workflow run.
-- Branch protection confirmation: Pending repository administrator configuration.
+- Aggregate check: `Release gate`.
+- Successful release-commit run: [GitHub Actions run 29207292212](https://github.com/Sourceofjoy-gci/DocVault/actions/runs/29207292212)
+  on commit `d8fb7760149812aef92d2c9ea9a3726572b940d2`.
+- Remote results: backend, frontend, migration graph, Compose configuration,
+  production image builds, and aggregate release gate all passed.
+- Branch protection confirmation: Blocked. GitHub returned HTTP 403 because
+  branch protection is unavailable for this private repository on its current
+  plan. Resolution requires an account-plan upgrade or an approved change to
+  repository visibility; neither is authorized by this release work.
 
 ## Known launch blockers
 
-- Mandatory CI is not yet implemented.
+- CI is implemented and passes, but cannot yet be enforced as a mandatory
+  branch-protection check on the repository's current GitHub plan.
 - Production artifacts and service images are not yet immutable or hardened.
 - Development credentials and insecure defaults remain in deployable configuration.
 - Backup and restore workers are placeholders and do not create restorable data.
