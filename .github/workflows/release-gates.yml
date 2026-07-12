@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: release-gates-${{ github.ref }}
@@ -137,6 +136,13 @@ jobs:
           mkdir -p artifacts
           set -o pipefail
           docker compose config --quiet 2>&1 | tee artifacts/compose-config.log
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet \
+            2>&1 | tee artifacts/compose-dev-config.log
+          export DOCUVAULT_BACKEND_REF="ghcr.io/example/docuvault/backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          export DOCUVAULT_FRONTEND_REF="ghcr.io/example/docuvault/frontend@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          docker compose -f docker-compose.yml -f docker-compose.production.yml config --quiet \
+            2>&1 | tee artifacts/compose-production-config.log
+          python -m unittest discover -s .github/scripts -p 'test_verify_promotion_refs.py'
       - name: Retain Compose evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -149,6 +155,9 @@ jobs:
     name: Production artifacts, SBOMs, and vulnerability scan
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - name: Define immutable candidate metadata
@@ -215,16 +224,6 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: false
           exit-code: '1'
-      - name: Record identical staging and production digests
-        run: |
-          backend_id="$(docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE")"
-          frontend_id="$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE")"
-          printf '{"candidate":"%s","staging":{"backend":"%s","worker":"%s","frontend":"%s"},"production":{"backend":"%s","worker":"%s","frontend":"%s"}}\n' \
-            "$GITHUB_SHA" "$backend_id" "$backend_id" "$frontend_id" "$backend_id" "$backend_id" "$frontend_id" \
-            > artifacts/deployment-digests.json
-          test "$(jq -r '.staging.backend' artifacts/deployment-digests.json)" = "$(jq -r '.production.backend' artifacts/deployment-digests.json)"
-          test "$(jq -r '.staging.worker' artifacts/deployment-digests.json)" = "$(jq -r '.production.worker' artifacts/deployment-digests.json)"
-          test "$(jq -r '.staging.frontend' artifacts/deployment-digests.json)" = "$(jq -r '.production.frontend' artifacts/deployment-digests.json)"
       - name: Enforce vulnerability policy after retaining both scan results
         env:
           BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
@@ -232,14 +231,40 @@ jobs:
         run: |
           test "$BACKEND_SCAN" = success
           test "$FRONTEND_SCAN" = success
-      - name: Publish immutable candidate tags
-        if: github.event_name == 'push'
+      - name: Publish immutable candidate tags and capture registry digests
+        if: github.event_name != 'pull_request'
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
           echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$BACKEND_IMAGE"
           docker push "$FRONTEND_IMAGE"
+          backend_digest="$(docker buildx imagetools inspect "$BACKEND_IMAGE" | awk '/^Digest:/ {print $2; exit}')"
+          frontend_digest="$(docker buildx imagetools inspect "$FRONTEND_IMAGE" | awk '/^Digest:/ {print $2; exit}')"
+          test -n "$backend_digest"
+          test -n "$frontend_digest"
+          backend_ref="${BACKEND_IMAGE%:*}@${backend_digest}"
+          frontend_ref="${FRONTEND_IMAGE%:*}@${frontend_digest}"
+          printf '{"candidate":"%s","backend":"%s","frontend":"%s"}\n' \
+            "$GITHUB_SHA" "$backend_ref" "$frontend_ref" > artifacts/release-digests.json
+          printf 'DOCUVAULT_BACKEND_REF=%s\nDOCUVAULT_FRONTEND_REF=%s\n' \
+            "$backend_ref" "$frontend_ref" > artifacts/staging.env
+          printf 'DOCUVAULT_BACKEND_REF=%s\nDOCUVAULT_FRONTEND_REF=%s\n' \
+            "$backend_ref" "$frontend_ref" > artifacts/production.env
+      - name: Render and verify staging and production promotion inputs
+        if: github.event_name != 'pull_request'
+        run: |
+          docker compose --env-file artifacts/staging.env \
+            -f docker-compose.yml -f docker-compose.production.yml config --format json \
+            > artifacts/staging-compose.json
+          docker compose --env-file artifacts/production.env \
+            -f docker-compose.yml -f docker-compose.production.yml config --format json \
+            > artifacts/production-compose.json
+          python .github/scripts/verify_promotion_refs.py \
+            --staging-env artifacts/staging.env \
+            --staging-config artifacts/staging-compose.json \
+            --production-env artifacts/production.env \
+            --production-config artifacts/production-compose.json
       - name: Retain production artifact evidence
         if: always()
         uses: actions/upload-artifact@v4

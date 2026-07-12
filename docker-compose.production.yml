@@ -1,0 +1,15 @@
+services:
+  api:
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+
+  celery:
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+
+  frontend:
+    image: ${DOCUVAULT_FRONTEND_REF:?Set DOCUVAULT_FRONTEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always

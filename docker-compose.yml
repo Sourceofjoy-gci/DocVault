@@ -57,7 +57,6 @@ services:
       retries: 10
 
   api:
-    image: ${DOCUVAULT_BACKEND_IMAGE:-docuvault-backend:${RELEASE_VERSION:-dev}}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -94,7 +93,6 @@ services:
       retries: 5
 
   frontend:
-    image: ${DOCUVAULT_FRONTEND_IMAGE:-docuvault-frontend:${RELEASE_VERSION:-dev}}
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -109,7 +107,6 @@ services:
         condition: service_healthy
 
   celery:
-    image: ${DOCUVAULT_BACKEND_IMAGE:-docuvault-backend:${RELEASE_VERSION:-dev}}
     build:
       context: ./backend
       dockerfile: Dockerfile
