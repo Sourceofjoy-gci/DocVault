@@ -45,13 +45,19 @@ for the immutable candidate must be linked in the release record before approval
 ## Dependency lock maintenance
 
 Backend CI dependencies are compiled from `backend/requirements-ci.in` with
-Python 3.11 and pip-tools 7.5.2. Regenerate the hash-locked file from `backend`:
+Python 3.11.15 and pip-tools 7.5.2. Generate the lock in Linux, matching the
+GitHub runner; platform-conditional packages such as `uvloop` are otherwise
+omitted when the lock is generated on Windows.
 
 ```sh
-python -m pip install pip-tools==7.5.2
-python -m piptools compile --generate-hashes --resolver=backtracking \
-  --output-file=requirements.lock requirements-ci.in
+docker run --rm \
+  --mount "type=bind,src=$(pwd)/backend,dst=/app" \
+  --workdir /app python:3.11.15-slim sh -c \
+  'python -m pip install pip-tools==7.5.2 && \
+   python -m piptools compile --generate-hashes --resolver=backtracking \
+     --output-file=requirements.lock requirements-ci.in'
 ```
 
 Review and commit both the input and generated lock together. CI uses
 `pip install --require-hashes` and fails if any dependency or hash is absent.
+Validate the generated lock in the same Linux image before committing it.
