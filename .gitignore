@@ -26,6 +26,7 @@ yarn-error.log*
 .qodo/
 .refact/
 .worktrees/
+artifacts/
 
 # Editors and OS files
 .DS_Store

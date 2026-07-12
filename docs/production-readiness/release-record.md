@@ -48,7 +48,15 @@ Verified in the isolated worktree on 2026-07-12:
 - Frontend dependency install: six audit findings reported (`1 low`, `2 moderate`,
   `2 high`, `1 critical`); remediation and risk review are required by Gate G2.
 - Backend test run emitted 3,533 warnings, primarily timezone/deprecation warnings;
-  the warning policy and remediation backlog are required by Task 2.
+  the temporary baseline and release-blocking warning policy are documented in
+  `docs/production-readiness/ci-warning-policy.md`.
+
+## CI release-gate evidence
+
+- Workflow: `.github/workflows/release-gates.yml`
+- Required aggregate check: `Release gate`
+- Successful release-commit run URL: Pending first remote workflow run.
+- Branch protection confirmation: Pending repository administrator configuration.
 
 ## Known launch blockers
 
