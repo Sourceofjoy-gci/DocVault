@@ -11,6 +11,7 @@ from sqlalchemy import select, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_active_user
+from app.config import settings
 from app.models import User, FileRecord, Folder, SavedSearch
 from app.services.permissions import filter_accessible_files
 
@@ -242,10 +243,11 @@ async def search(
     if tags:
         tags_list = [t.strip() for t in tags.split(",") if t.strip()]
 
-    # Try OpenSearch first
-    use_opensearch = True  # Set to False to force PostgreSQL fallback
+    # Try OpenSearch first when enabled.
+    use_opensearch = settings.OPENSEARCH_SEARCH_ENABLED
 
     if use_opensearch:
+        client = None
         try:
             from app.core.opensearch import get_opensearch_client, search_files
             client = get_opensearch_client()
@@ -294,6 +296,9 @@ async def search(
             return SearchResponse(items=items, total=len(filtered_results), query=q)
         except Exception:
             logger.warning("OpenSearch search failed; falling back to PostgreSQL", exc_info=True)
+        finally:
+            if client is not None:
+                await client.close()
 
     # PostgreSQL fallback
     items_dict, total = await _postgres_search(

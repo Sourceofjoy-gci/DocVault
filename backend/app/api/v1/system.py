@@ -64,10 +64,10 @@ def check_celery(redis_check):
 
 async def check_opensearch():
     try:
-        from opensearchpy import AsyncOpenSearch
+        from app.core.opensearch import get_opensearch_client
     except Exception as exc:
         return {"status": "degraded", "message": f"OpenSearch client is unavailable: {exc}", "details": {}}
-    client = AsyncOpenSearch(hosts=[f"http://{settings.OPENSEARCH_ENDPOINT}"], request_timeout=1, max_retries=0)
+    client = get_opensearch_client(request_timeout=1, max_retries=0)
     try:
         health = await client.cluster.health()
         return ok("OpenSearch cluster is reachable", cluster_status=health.get("status"))

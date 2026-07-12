@@ -12,6 +12,7 @@ from app.core.security import decode_access_token
 from app.db.session import async_session_maker
 from app.models import User
 import app.models as models
+from app.services import rbac
 
 security = HTTPBearer()
 
@@ -74,8 +75,15 @@ async def get_current_active_user(user: User = Depends(get_current_user)) -> Use
 
 
 def require_role(role: str):
-    async def checker(user: User = Depends(get_current_active_user)) -> User:
-        if user.role != role and user.role != "admin":
+    async def checker(
+        user: User = Depends(get_current_active_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        if user.role == role or user.role == "admin":
+            return user
+        if role == "admin" and "system_administrator" in await rbac.effective_role_slugs(db, user):
+            return user
+        else:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
         return user
     return checker

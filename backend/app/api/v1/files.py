@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, UploadFile, File, Form
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select, and_, delete
+from sqlalchemy import select, and_, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_active_user
@@ -17,7 +17,7 @@ from app.config import settings
 import app.models as models
 from app.core.storage import get_minio_client, get_bucket
 from app.models import User, FileRecord, FileVersion, Folder, LegalHold, FileStar, MetadataValue
-from app.services.permissions import filter_accessible_files, require_permission
+from app.services.permissions import PERMISSION_RANK, filter_accessible_files, require_permission
 from app.services.metadata import parse_metadata_payload, validate_metadata_payload
 from app.services.zip_import import read_zip_entries
 from app.services.barcode import generate_qr_svg, normalize_barcode_format, normalize_barcode_value
@@ -111,6 +111,35 @@ class SharedFileResponse(FileInfoResponse):
     permission_level: str
     shared_by: str
     shared_at: str
+
+
+class SharedItemResponse(BaseModel):
+    resource_type: str
+    id: str
+    name: str
+    permission_level: str
+    shared_by: str
+    shared_at: str
+    created_at: str
+    updated_at: str
+    is_deleted: bool
+    deleted_at: str | None
+    parent_id: str | None = None
+    workspace_id: str | None = None
+    created_by_id: str | None = None
+    size_bytes: int | None = None
+    mime_type: str | None = None
+    folder_id: str | None = None
+    uploaded_by: str | None = None
+    current_version_id: str | None = None
+    is_starred: bool = False
+    lifecycle_state: str | None = None
+    retention_category_id: str | None = None
+    version_retention_count: int | None = None
+    version_retention_days: int | None = None
+    barcode_value: str | None = None
+    barcode_format: str | None = None
+    barcode_detected_at: str | None = None
 
 
 class FileVersionResponse(BaseModel):
@@ -239,6 +268,54 @@ def file_info_response(file_record: FileRecord, is_starred: bool = False) -> Fil
         barcode_format=getattr(file_record, "barcode_format", None),
         barcode_detected_at=file_record.barcode_detected_at.isoformat() if getattr(file_record, "barcode_detected_at", None) else None,
     )
+
+
+def shared_file_item_response(file_record: FileRecord, grant, is_starred: bool = False) -> SharedItemResponse:
+    info = file_info_response(file_record, is_starred=is_starred)
+    return SharedItemResponse(
+        resource_type="file",
+        permission_level=grant.permission_level,
+        shared_by=str(grant.granted_by_id),
+        shared_at=grant.created_at.isoformat(),
+        **info.model_dump(),
+    )
+
+
+def shared_folder_item_response(folder: Folder, grant) -> SharedItemResponse:
+    return SharedItemResponse(
+        resource_type="folder",
+        id=str(folder.id),
+        name=folder.name,
+        parent_id=str(folder.parent_id) if folder.parent_id else None,
+        workspace_id=str(folder.workspace_id),
+        created_by_id=str(folder.created_by_id),
+        created_at=folder.created_at.isoformat(),
+        updated_at=folder.updated_at.isoformat(),
+        is_deleted=folder.is_deleted,
+        deleted_at=folder.deleted_at.isoformat() if folder.deleted_at else None,
+        permission_level=grant.permission_level,
+        shared_by=str(grant.granted_by_id),
+        shared_at=grant.created_at.isoformat(),
+    )
+
+
+def best_shared_grants(grants: list) -> list:
+    selected: dict[tuple[str, uuid.UUID], object] = {}
+
+    def grant_rank(grant) -> tuple[int, int, datetime]:
+        return (
+            PERMISSION_RANK.get(grant.permission_level, 0),
+            1 if grant.subject_type == "user" else 0,
+            grant.created_at,
+        )
+
+    for grant in grants:
+        key = (grant.resource_type, grant.resource_id)
+        current = selected.get(key)
+        if current is None or grant_rank(grant) > grant_rank(current):
+            selected[key] = grant
+
+    return sorted(selected.values(), key=lambda grant: grant.created_at, reverse=True)
 
 
 def barcode_response(file_record: FileRecord) -> BarcodeResponse:
@@ -550,16 +627,18 @@ async def upload_file(
     )
     accessible_duplicates = await filter_accessible_files(db, user, dup_result.scalars().all())
     existing = accessible_duplicates[0] if accessible_duplicates else None
-    duplicate = existing is not None
-
-    # Determine next version number
-    version_number = 1
-    if existing:
-        v_result = await db.execute(
-            select(FileVersion).where(FileVersion.file_id == existing.id)
+    duplicate_source_version: FileVersion | None = None
+    if existing and existing.current_version_id:
+        source_version_result = await db.execute(
+            select(FileVersion).where(FileVersion.id == existing.current_version_id)
         )
-        existing_versions = v_result.scalars().all()
-        version_number = max((v.version_number for v in existing_versions), default=0) + 1
+        duplicate_source_version = source_version_result.scalar_one_or_none()
+    if existing and not duplicate_source_version:
+        existing = None
+    duplicate = duplicate_source_version is not None
+
+    # This is the first version of the newly uploaded file record.
+    version_number = 1
 
     # Create file record
     file_record = FileRecord(
@@ -574,7 +653,11 @@ async def upload_file(
     await db.flush()
 
     # Create version record
-    storage_key = f"{file_record.id}/{version_number}"
+    storage_key = (
+        duplicate_source_version.storage_key
+        if duplicate_source_version
+        else f"{file_record.id}/{version_number}"
+    )
     version = FileVersion(
         file_id=file_record.id,
         version_number=version_number,
@@ -591,7 +674,7 @@ async def upload_file(
     for field_id, value in validated_metadata.items():
         db.add(MetadataValue(file_id=file_record.id, field_id=uuid.UUID(field_id), value=value))
 
-    # Upload to MinIO only if NOT a duplicate
+    # Upload to MinIO only if this content is not already stored.
     if not duplicate:
         bucket = get_bucket()
         client = get_minio_client()
@@ -741,49 +824,63 @@ async def list_trash(
     ]
 
 
-@router.get("/shared-with-me", response_model=list[SharedFileResponse])
+@router.get("/shared-with-me", response_model=list[SharedItemResponse])
 async def shared_with_me(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_active_user),
 ):
-    """List files directly shared with the current user."""
+    """List files and folders shared with the current user."""
     from app.models import ResourcePermission
+
+    group_ids_result = await db.execute(
+        select(models.GroupMember.group_id).where(models.GroupMember.user_id == user.id)
+    )
+    group_ids = list(group_ids_result.scalars().all())
+    subject_filters = [
+        and_(
+            ResourcePermission.subject_type == "user",
+            ResourcePermission.subject_id == user.id,
+        )
+    ]
+    if group_ids:
+        subject_filters.append(
+            and_(
+                ResourcePermission.subject_type == "group",
+                ResourcePermission.subject_id.in_(group_ids),
+            )
+        )
 
     grant_result = await db.execute(
         select(ResourcePermission).where(
             and_(
-                ResourcePermission.subject_type == "user",
-                ResourcePermission.subject_id == user.id,
-                ResourcePermission.resource_type == "file",
+                ResourcePermission.resource_type.in_(("file", "folder")),
+                or_(*subject_filters),
             )
-        )
+        ).order_by(ResourcePermission.created_at.desc())
     )
-    grants = grant_result.scalars().all()
-    shared_files: list[SharedFileResponse] = []
-    for grant in grants:
-        file_record = await get_file_or_404(db, grant.resource_id)
-        await require_permission(db, user, "file", file_record.id, "viewer")
-        if file_record.uploaded_by == user.id:
-            continue
-        shared_files.append(
-            SharedFileResponse(
-                id=str(file_record.id),
-                name=file_record.name,
-                size_bytes=file_record.size_bytes,
-                mime_type=file_record.mime_type,
-                folder_id=str(file_record.folder_id),
-                uploaded_by=str(file_record.uploaded_by),
-                current_version_id=str(file_record.current_version_id) if file_record.current_version_id else None,
-                created_at=file_record.created_at.isoformat(),
-                updated_at=file_record.updated_at.isoformat(),
-                is_deleted=file_record.is_deleted,
-                deleted_at=file_record.deleted_at.isoformat() if file_record.deleted_at else None,
-                permission_level=grant.permission_level,
-                shared_by=str(grant.granted_by_id),
-                shared_at=grant.created_at.isoformat(),
-            )
-        )
-    return shared_files
+    shared_items: list[SharedItemResponse] = []
+    for grant in best_shared_grants(grant_result.scalars().all()):
+        try:
+            if grant.resource_type == "file":
+                file_record = await get_file_or_404(db, grant.resource_id)
+                await require_permission(db, user, "file", file_record.id, "viewer")
+                if file_record.uploaded_by == user.id:
+                    continue
+                shared_items.append(shared_file_item_response(file_record, grant))
+            elif grant.resource_type == "folder":
+                folder = await get_folder_or_404(db, grant.resource_id)
+                await require_permission(db, user, "folder", folder.id, "viewer")
+                if folder.created_by_id == user.id:
+                    continue
+                shared_items.append(shared_folder_item_response(folder, grant))
+        except HTTPException as exc:
+            if exc.status_code in {
+                status.HTTP_403_FORBIDDEN,
+                status.HTTP_404_NOT_FOUND,
+            }:
+                continue
+            raise
+    return shared_items
 
 
 @router.get("/barcode/{barcode_value}", response_model=FileInfoResponse)

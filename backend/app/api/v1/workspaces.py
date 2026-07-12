@@ -6,11 +6,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_active_user
-from app.models import User, Workspace, Folder
+from app.models import User, Workspace, Folder, FileRecord
 from app.services.permissions import can_access, list_accessible_workspaces, require_permission
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -40,10 +40,108 @@ class WorkspaceResponse(BaseModel):
     name: str
     type: str
     owner_id: str
+    owner_display_name: str | None = None
+    owner_email: str | None = None
     created_at: str
     is_deleted: bool | None = False
+    folder_count: int = 0
+    file_count: int = 0
+    storage_bytes: int = 0
+    last_activity_at: str | None = None
 
     model_config = {"from_attributes": True}
+
+
+def _workspace_response(
+    workspace: Workspace,
+    owner: User | None = None,
+    stats: dict | None = None,
+) -> WorkspaceResponse:
+    stats = stats or {}
+    folder_activity = stats.get("folder_last_activity_at")
+    file_activity = stats.get("file_last_activity_at")
+    last_activity = max(
+        (value for value in (workspace.created_at, folder_activity, file_activity) if value),
+        default=None,
+    )
+    return WorkspaceResponse(
+        id=str(workspace.id),
+        name=workspace.name,
+        type=workspace.type,
+        owner_id=str(workspace.owner_id),
+        owner_display_name=getattr(owner, "display_name", None) if owner else None,
+        owner_email=getattr(owner, "email", None) if owner else None,
+        created_at=workspace.created_at.isoformat(),
+        is_deleted=workspace.is_deleted,
+        folder_count=int(stats.get("folder_count") or 0),
+        file_count=int(stats.get("file_count") or 0),
+        storage_bytes=int(stats.get("storage_bytes") or 0),
+        last_activity_at=last_activity.isoformat() if last_activity else None,
+    )
+
+
+async def _workspace_summary_context(db: AsyncSession, workspaces: list[Workspace]):
+    if not workspaces:
+        return {}, {}
+
+    workspace_ids = [workspace.id for workspace in workspaces]
+    owner_ids = {workspace.owner_id for workspace in workspaces}
+
+    owner_result = await db.execute(select(User).where(User.id.in_(owner_ids)))
+    owners_by_id = {owner.id: owner for owner in owner_result.scalars().all()}
+
+    summaries = {
+        workspace.id: {
+            "folder_count": 0,
+            "file_count": 0,
+            "storage_bytes": 0,
+            "folder_last_activity_at": None,
+            "file_last_activity_at": None,
+        }
+        for workspace in workspaces
+    }
+
+    folder_result = await db.execute(
+        select(
+            Folder.workspace_id,
+            func.count(Folder.id).label("folder_count"),
+            func.max(Folder.updated_at).label("folder_last_activity_at"),
+        )
+        .where(
+            and_(
+                Folder.workspace_id.in_(workspace_ids),
+                Folder.is_deleted == False,  # noqa: E712
+            )
+        )
+        .group_by(Folder.workspace_id)
+    )
+    for workspace_id, folder_count, folder_last_activity_at in folder_result.all():
+        summaries[workspace_id]["folder_count"] = folder_count
+        summaries[workspace_id]["folder_last_activity_at"] = folder_last_activity_at
+
+    file_result = await db.execute(
+        select(
+            Folder.workspace_id,
+            func.count(FileRecord.id).label("file_count"),
+            func.coalesce(func.sum(FileRecord.size_bytes), 0).label("storage_bytes"),
+            func.max(FileRecord.updated_at).label("file_last_activity_at"),
+        )
+        .join(Folder, FileRecord.folder_id == Folder.id)
+        .where(
+            and_(
+                Folder.workspace_id.in_(workspace_ids),
+                Folder.is_deleted == False,  # noqa: E712
+                FileRecord.is_deleted == False,  # noqa: E712
+            )
+        )
+        .group_by(Folder.workspace_id)
+    )
+    for workspace_id, file_count, storage_bytes, file_last_activity_at in file_result.all():
+        summaries[workspace_id]["file_count"] = file_count
+        summaries[workspace_id]["storage_bytes"] = storage_bytes
+        summaries[workspace_id]["file_last_activity_at"] = file_last_activity_at
+
+    return owners_by_id, summaries
 
 
 async def ensure_default_workspace(db: AsyncSession, user: User) -> Workspace:
@@ -74,14 +172,7 @@ async def create_workspace(
     db.add(workspace)
     await db.commit()
     await db.refresh(workspace)
-    return WorkspaceResponse(
-        id=str(workspace.id),
-        name=workspace.name,
-        type=workspace.type,
-        owner_id=str(workspace.owner_id),
-        created_at=workspace.created_at.isoformat(),
-        is_deleted=workspace.is_deleted,
-    )
+    return _workspace_response(workspace, owner=user)
 
 
 @router.get("", response_model=list[WorkspaceResponse])
@@ -93,15 +184,9 @@ async def list_workspaces(
     workspaces = await list_accessible_workspaces(db, user)
     if not workspaces:
         workspaces = [await ensure_default_workspace(db, user)]
+    owners_by_id, summaries = await _workspace_summary_context(db, workspaces)
     return [
-        WorkspaceResponse(
-            id=str(ws.id),
-            name=ws.name,
-            type=ws.type,
-            owner_id=str(ws.owner_id),
-            created_at=ws.created_at.isoformat(),
-            is_deleted=ws.is_deleted,
-        )
+        _workspace_response(ws, owner=owners_by_id.get(ws.owner_id), stats=summaries.get(ws.id))
         for ws in workspaces
     ]
 
@@ -125,13 +210,11 @@ async def get_workspace(
     workspace = result.scalar_one_or_none()
     if not workspace:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found")
-    return WorkspaceResponse(
-        id=str(workspace.id),
-        name=workspace.name,
-        type=workspace.type,
-        owner_id=str(workspace.owner_id),
-        created_at=workspace.created_at.isoformat(),
-        is_deleted=workspace.is_deleted,
+    owners_by_id, summaries = await _workspace_summary_context(db, [workspace])
+    return _workspace_response(
+        workspace,
+        owner=owners_by_id.get(workspace.owner_id),
+        stats=summaries.get(workspace.id),
     )
 
 
@@ -162,13 +245,11 @@ async def update_workspace(
         workspace.name = data.name
     await db.commit()
     await db.refresh(workspace)
-    return WorkspaceResponse(
-        id=str(workspace.id),
-        name=workspace.name,
-        type=workspace.type,
-        owner_id=str(workspace.owner_id),
-        created_at=workspace.created_at.isoformat(),
-        is_deleted=workspace.is_deleted,
+    owners_by_id, summaries = await _workspace_summary_context(db, [workspace])
+    return _workspace_response(
+        workspace,
+        owner=owners_by_id.get(workspace.owner_id),
+        stats=summaries.get(workspace.id),
     )
 
 

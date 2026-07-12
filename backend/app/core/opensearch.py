@@ -1,15 +1,19 @@
 """OpenSearch client for full-text search indexing and querying."""
 
-from opensearchpy import OpenSearch, AsyncOpenSearch
+from typing import Any
+
+from opensearchpy import AsyncOpenSearch
+
 from app.config import settings
 
 
-def get_opensearch_client() -> AsyncOpenSearch:
+def get_opensearch_client(**client_options: Any) -> AsyncOpenSearch:
     """Return an async OpenSearch client."""
     return AsyncOpenSearch(
         hosts=[f"http://{settings.OPENSEARCH_ENDPOINT}"],
         use_ssl=False,
         verify_certs=False,
+        **client_options,
     )
 
 

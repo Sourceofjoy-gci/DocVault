@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
+import toast from 'react-hot-toast';
 import { activityApi, filesApi } from '../api/client';
 import type { ActivityItem, FileRecord, FileVersion } from '../types';
+import { downloadBlob, openPdfInNewTab } from '../utils/fileActions';
 import MetadataPanel from './MetadataPanel';
 import TagEditor from './TagEditor';
 import LegalHoldPanel from './LegalHoldPanel';
@@ -9,6 +11,7 @@ import LifecyclePanel from './LifecyclePanel';
 import DataProtectionPanel from './DataProtectionPanel';
 import BarcodePanel from './BarcodePanel';
 import OwnershipTransferDialog from './OwnershipTransferDialog';
+import PdfPreviewActions, { isPdfMimeType } from './PdfPreviewActions';
 
 interface PreviewPaneProps {
   file: FileRecord;
@@ -39,7 +42,7 @@ export default function PreviewPane({ file, onClose }: PreviewPaneProps) {
   const [activeTab, setActiveTab] = useState<Tab>('details');
   const [versions, setVersions] = useState<FileVersion[]>([]);
   const [loadingVersions, setLoadingVersions] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewSource, setPreviewSource] = useState<{ fileId: string; url: string } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
@@ -47,14 +50,15 @@ export default function PreviewPane({ file, onClose }: PreviewPaneProps) {
   const [transferOpen, setTransferOpen] = useState(false);
 
   const isImage = file.mime_type?.startsWith('image/');
-  const isPdf = file.mime_type === 'application/pdf';
+  const isPdf = isPdfMimeType(file.mime_type);
   const canPreview = isImage || isPdf;
+  const previewUrl = previewSource?.fileId === file.id ? previewSource.url : null;
 
   useEffect(() => {
     let previewObjectUrl: string | null = null;
     let cancelled = false;
 
-    setPreviewUrl(null);
+    setPreviewSource(null);
     setPreviewError(null);
     if (!canPreview) {
       return () => {};
@@ -68,7 +72,7 @@ export default function PreviewPane({ file, onClose }: PreviewPaneProps) {
           URL.revokeObjectURL(previewObjectUrl);
           return;
         }
-        setPreviewUrl(previewObjectUrl);
+        setPreviewSource({ fileId: file.id, url: previewObjectUrl });
       })
       .catch(() => {
         if (!cancelled) setPreviewError('Preview not available');
@@ -82,6 +86,24 @@ export default function PreviewPane({ file, onClose }: PreviewPaneProps) {
       if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
     };
   }, [canPreview, file.id]);
+
+  const handleOpenPdf = (url: string) => {
+    if (!openPdfInNewTab(url)) {
+      toast.error('Could not open a new tab. Allow pop-ups for DocuVault and try again.');
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    try {
+      const response = await filesApi.download(file.id);
+      const blob = response.data instanceof Blob
+        ? response.data
+        : new Blob([response.data], { type: file.mime_type });
+      downloadBlob(blob, file.name);
+    } catch {
+      toast.error('PDF could not be downloaded. Check your access and try again.');
+    }
+  };
 
   useEffect(() => {
     if (activeTab !== 'versions') return;
@@ -182,6 +204,14 @@ export default function PreviewPane({ file, onClose }: PreviewPaneProps) {
           x
         </button>
       </div>
+
+      {isPdf && (
+        <PdfPreviewActions
+          previewUrl={previewLoading || previewError ? null : previewUrl}
+          onOpen={handleOpenPdf}
+          onDownload={handleDownloadPdf}
+        />
+      )}
 
       {renderPreview()}
 

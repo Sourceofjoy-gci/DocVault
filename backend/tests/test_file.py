@@ -314,6 +314,38 @@ async def test_preview_content_streams_supported_file_inline(client: AsyncClient
 
 
 @pytest.mark.asyncio
+async def test_preview_content_streams_duplicate_file_inline(client: AsyncClient, mock_minio):
+    """Duplicate uploads reuse the stored object so previews still render."""
+    headers = await get_auth_headers(client, "preview-duplicate@test.com")
+    ws_id = await create_workspace(client, headers)
+    folder_id = await create_folder(client, headers, ws_id)
+
+    file_content = b"%PDF duplicate content"
+    first_upload = await client.post(
+        "/api/v1/files/upload",
+        files={"file": ("document.pdf", io.BytesIO(file_content), "application/pdf")},
+        data={"folder_id": folder_id},
+        headers=headers,
+    )
+    assert first_upload.status_code == 201
+
+    duplicate_upload = await client.post(
+        "/api/v1/files/upload",
+        files={"file": ("document-copy.pdf", io.BytesIO(file_content), "application/pdf")},
+        data={"folder_id": folder_id},
+        headers=headers,
+    )
+    assert duplicate_upload.status_code == 201
+    assert duplicate_upload.json()["duplicate"] is True
+
+    file_id = duplicate_upload.json()["id"]
+    preview_r = await client.get(f"/api/v1/files/{file_id}/preview/content", headers=headers)
+    assert preview_r.status_code == 200
+    assert preview_r.content == file_content
+    assert preview_r.headers["content-disposition"] == 'inline; filename="document-copy.pdf"'
+
+
+@pytest.mark.asyncio
 async def test_preview_rejects_unsupported_file_type(client: AsyncClient, mock_minio):
     """Preview returns a clear 400 for unsupported file types."""
     headers = await get_auth_headers(client, "preview-unsupported@test.com")

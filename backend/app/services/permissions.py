@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models as models
+from app.services import rbac
 
 
 PERMISSION_RANK = {
@@ -43,6 +44,15 @@ def highest_permission(levels: Iterable[str | None]) -> str | None:
     if not valid_levels:
         return None
     return max(valid_levels, key=lambda level: PERMISSION_RANK[level])
+
+
+async def has_unrestricted_resource_access(db: AsyncSession, user) -> bool:
+    if getattr(user, "role", None) == "admin":
+        return True
+    explicit_roles = await rbac.explicit_role_slugs(db, user.id)
+    if explicit_roles:
+        return "system_administrator" in explicit_roles
+    return "system_administrator" in rbac.LEGACY_ROLE_MAP.get(getattr(user, "role", ""), set())
 
 
 async def _get_workspace(
@@ -169,7 +179,7 @@ async def get_effective_permission(
     if resource_type not in VALID_RESOURCE_TYPES:
         raise ValueError(f"Unknown resource type: {resource_type}")
 
-    if getattr(user, "role", None) == "admin":
+    if await has_unrestricted_resource_access(db, user):
         if await resource_exists(db, resource_type, resource_id, include_deleted=include_deleted):
             return "owner"
         return None

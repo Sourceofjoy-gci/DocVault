@@ -1,20 +1,55 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import type { LucideIcon } from 'lucide-react';
+import {
+  Activity,
+  ArchiveRestore,
+  ArrowRight,
+  BarChart3,
+  Database,
+  FileClock,
+  HardDrive,
+  Layers,
+  Server,
+  ShieldCheck,
+  UserCog,
+  Users,
+} from 'lucide-react';
 import { usersApi } from '../api/client';
 import type { AdminUserSummary } from '../types';
+import { Badge } from '@/components/ui/badge';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
 
-const modules = [
-  { title: 'Users', path: '/admin', description: 'User counts and role mix.' },
-  { title: 'Groups', path: '/admin/groups', description: 'Security groups and membership.' },
-  { title: 'Storage', path: '/admin/storage', description: 'Quotas, usage, and capacity.' },
-  { title: 'Security', path: '/admin/security', description: 'Malware quarantine and release.' },
-  { title: 'Indexing', path: '/admin/indexing', description: 'OCR and indexing jobs.' },
-  { title: 'Records', path: '/admin/disposition', description: 'Disposition approval queue.' },
-  { title: 'Audit', path: '/admin/audit', description: 'Audit events and export.' },
-  { title: 'Reports', path: '/admin/reports', description: 'Usage and governance reporting.' },
-  { title: 'System Health', path: '/admin/system', description: 'Service and worker status.' },
-  { title: 'Backups', path: '/admin/backups', description: 'Backup manifests and restore dry runs.' },
+interface AdminModule {
+  title: string;
+  path: string;
+  description: string;
+  icon: LucideIcon;
+  label: string;
+}
+
+const numberFormatter = new Intl.NumberFormat();
+
+const modules: AdminModule[] = [
+  { title: 'Users', path: '/admin/users', description: 'Accounts, status, and RBAC role assignments.', icon: Users, label: 'Identity' },
+  { title: 'Groups', path: '/admin/groups', description: 'Security groups and membership.', icon: UserCog, label: 'Access' },
+  { title: 'Storage', path: '/admin/storage', description: 'Quotas, usage, and capacity.', icon: HardDrive, label: 'Capacity' },
+  { title: 'Security', path: '/admin/security', description: 'Malware quarantine and release.', icon: ShieldCheck, label: 'Protection' },
+  { title: 'Indexing', path: '/admin/indexing', description: 'OCR and indexing jobs.', icon: Layers, label: 'Search' },
+  { title: 'Records', path: '/admin/disposition', description: 'Disposition approval queue.', icon: FileClock, label: 'Retention' },
+  { title: 'Audit', path: '/admin/audit', description: 'Audit events and export.', icon: Activity, label: 'Traceability' },
+  { title: 'Reports', path: '/admin/reports', description: 'Usage and governance reporting.', icon: BarChart3, label: 'Insights' },
+  { title: 'System Health', path: '/admin/system', description: 'Service and worker status.', icon: Server, label: 'Operations' },
+  { title: 'Backups', path: '/admin/backups', description: 'Backup manifests and restore dry runs.', icon: ArchiveRestore, label: 'Resilience' },
 ];
 
 export default function AdminDashboard() {
@@ -32,41 +67,100 @@ export default function AdminDashboard() {
       .finally(() => setLoading(false));
   }, []);
 
-  const metrics = [
-    ['Total users', summary?.total ?? 0],
-    ['Active', summary?.active ?? 0],
-    ['Admins', summary?.admins ?? 0],
-    ['Editors', summary?.editors ?? 0],
-    ['Viewers', summary?.viewers ?? 0],
-  ];
+  const metrics = useMemo(
+    () => [
+      { label: 'Total users', value: summary?.total ?? 0, icon: Users },
+      { label: 'Active', value: summary?.active ?? 0, icon: ShieldCheck },
+      { label: 'Inactive', value: summary?.inactive ?? 0, icon: Activity },
+      { label: 'Admins', value: summary?.admins ?? 0, icon: UserCog },
+      { label: 'Editors', value: summary?.editors ?? 0, icon: Database },
+      { label: 'Viewers', value: summary?.viewers ?? 0, icon: BarChart3 },
+    ],
+    [summary]
+  );
 
   return (
-    <div>
-      <div style={{ marginBottom: 18 }}>
-        <h1 style={{ margin: 0, fontSize: 24 }}>Admin Console</h1>
-        <p style={{ margin: '4px 0 0', color: '#64748b', fontSize: 13 }}>Operations, governance, security, and reporting modules.</p>
-      </div>
-
-      <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 18 }}>
-        {metrics.map(([label, value]) => (
-          <div key={label} style={{ border: '1px solid #e5e7eb', borderRadius: 8, padding: 14, background: '#fff' }}>
-            <div style={{ color: '#64748b', fontSize: 12 }}>{label}</div>
-            <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>{loading ? '-' : value}</div>
+    <div className="space-y-6">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <Badge variant="secondary">Admin console</Badge>
+            <Badge variant="outline">Governance</Badge>
           </div>
-        ))}
+          <h1 className="font-heading text-2xl font-semibold tracking-normal sm:text-3xl">Administration</h1>
+          <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
+            Manage users, security, retention, storage, reporting, and system operations from one workspace.
+          </p>
+        </div>
+      </header>
+
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6" aria-label="User administration summary">
+        {metrics.map((metric) => {
+          const Icon = metric.icon;
+
+          return (
+            <Card key={metric.label} size="sm">
+              <CardHeader>
+                <CardTitle className="text-sm">{metric.label}</CardTitle>
+                <CardAction>
+                  <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
+                </CardAction>
+              </CardHeader>
+              <CardContent>
+                {loading ? (
+                  <Skeleton className="h-8 w-16" />
+                ) : (
+                  <div className="text-2xl font-semibold tabular-nums">{numberFormatter.format(metric.value)}</div>
+                )}
+              </CardContent>
+            </Card>
+          );
+        })}
       </section>
 
-      <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-        {modules.map((module) => (
-          <Link
-            key={module.title}
-            to={module.path}
-            style={{ textDecoration: 'none', color: 'inherit', border: '1px solid #e5e7eb', borderRadius: 8, padding: 14, background: '#fff', minHeight: 82 }}
-          >
-            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{module.title}</div>
-            <div style={{ color: '#64748b', fontSize: 12, lineHeight: 1.45 }}>{module.description}</div>
-          </Link>
-        ))}
+      <section className="space-y-3" aria-labelledby="admin-modules-heading">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 id="admin-modules-heading" className="font-heading text-lg font-semibold">
+              Modules
+            </h2>
+            <p className="text-sm text-muted-foreground">Common administration areas are grouped by operational purpose.</p>
+          </div>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {modules.map((module) => {
+            const Icon = module.icon;
+
+            return (
+              <Link
+                key={module.title}
+                to={module.path}
+                className="group rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                aria-label={`Open ${module.title}`}
+              >
+                <Card className="h-full transition-colors group-hover:bg-muted/40">
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
+                        <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
+                      </span>
+                      {module.title}
+                    </CardTitle>
+                    <CardAction>
+                      <Badge variant="outline">{module.label}</Badge>
+                    </CardAction>
+                    <CardDescription>{module.description}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex items-center text-sm font-medium text-primary">
+                    Open module
+                    <ArrowRight className="ml-1 size-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                  </CardContent>
+                </Card>
+              </Link>
+            );
+          })}
+        </div>
       </section>
     </div>
   );

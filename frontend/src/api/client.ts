@@ -1,6 +1,16 @@
 import axios, { AxiosError, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import type { EstateReportFilters } from '../types';
 
 const API_URL = (import.meta as { env: { VITE_API_URL?: string } }).env.VITE_API_URL || '';
+
+const getStoredAccessToken = () => localStorage.getItem('access_token') || sessionStorage.getItem('access_token');
+
+const clearStoredTokens = () => {
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
+  sessionStorage.removeItem('access_token');
+  sessionStorage.removeItem('refresh_token');
+};
 
 export const api = axios.create({
   baseURL: API_URL,
@@ -8,7 +18,7 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = localStorage.getItem('access_token');
+  const token = getStoredAccessToken();
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -19,8 +29,7 @@ api.interceptors.response.use(
   (response: AxiosResponse) => response,
   (error: AxiosError) => {
     if (error.response?.status === 401) {
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
+      clearStoredTokens();
       window.location.href = '/login';
     }
     return Promise.reject(error);
@@ -39,8 +48,33 @@ export const authApi = {
 };
 
 export const usersApi = {
+  list: () => api.get('/api/v1/users'),
   search: (q = '', limit = 20) => api.get('/api/v1/users/search', { params: { q, limit } }),
+  create: (data: { email: string; password: string; display_name?: string; role_slugs?: string[] }) =>
+    api.post('/api/v1/users', data),
+  update: (id: string, data: { email?: string; display_name?: string; is_active?: boolean }) =>
+    api.patch(`/api/v1/users/${id}`, data),
+  resetPassword: (id: string, data: { new_password: string }) =>
+    api.post(`/api/v1/users/${id}/reset-password`, data),
+  deactivate: (id: string) => api.delete(`/api/v1/users/${id}`),
+  permanentDelete: (id: string) => api.delete(`/api/v1/users/${id}/permanent`),
   adminSummary: () => api.get('/api/v1/users/admin-summary'),
+};
+
+export const rbacApi = {
+  roles: () => api.get('/api/v1/rbac/roles'),
+  permissions: () => api.get('/api/v1/rbac/permissions'),
+  current: () => api.get('/api/v1/rbac/me'),
+  check: (permissionKey: string) => api.get('/api/v1/rbac/check', { params: { permission_key: permissionKey } }),
+  assignRole: (userId: string, roleSlug: string) =>
+    api.post(`/api/v1/rbac/users/${userId}/roles`, { role_slug: roleSlug }),
+  removeRole: (userId: string, roleSlug: string) =>
+    api.delete(`/api/v1/rbac/users/${userId}/roles/${roleSlug}`),
+  matrix: () => api.get('/api/v1/rbac/matrix'),
+  updateRolePermissions: (roleSlug: string, permissionKeys: string[]) =>
+    api.patch(`/api/v1/rbac/roles/${roleSlug}/permissions`, { permission_keys: permissionKeys }),
+  exportAccessControlReport: () =>
+    api.get('/api/v1/rbac/access-control-report.csv', { responseType: 'blob' }),
 };
 
 export const workspacesApi = {
@@ -49,6 +83,22 @@ export const workspacesApi = {
   create: (data: { name: string; type: string }) => api.post('/api/v1/workspaces', data),
   update: (id: string, data: { name: string }) => api.patch(`/api/v1/workspaces/${id}`, data),
   delete: (id: string) => api.delete(`/api/v1/workspaces/${id}`),
+};
+
+export const estateFilesApi = {
+  list: (params?: { workspace_id?: string; q?: string; limit?: number }) =>
+    api.get('/api/v1/estate-files', { params }),
+  create: (data: import('../types').EstateFileCreatePayload) =>
+    api.post('/api/v1/estate-files', data),
+  get: (id: string) => api.get(`/api/v1/estate-files/${id}`),
+  update: (id: string, data: {
+    estate_file_no?: string;
+    deceased_first_names?: string;
+    deceased_surname?: string;
+    masters_number?: string | null;
+    digitisation_status?: string;
+    metadata?: Record<string, unknown>;
+  }) => api.patch(`/api/v1/estate-files/${id}`, data),
 };
 
 export const foldersApi = {
@@ -256,6 +306,20 @@ export const reportsApi = {
   storage: () => api.get('/api/v1/reports/storage'),
   userActivity: () => api.get('/api/v1/reports/user-activity'),
   exportCsv: (report = 'usage') => api.get('/api/v1/reports/export.csv', { params: { report }, responseType: 'blob' }),
+  estateDashboard: () => api.get('/api/v1/reports/estate/dashboard'),
+  estateFileStatus: (params?: EstateReportFilters) => api.get('/api/v1/reports/estate/file-status', { params }),
+  estateScannedDocuments: () => api.get('/api/v1/reports/estate/scanned-documents'),
+  estateDocumentIndex: () => api.get('/api/v1/reports/estate/document-index'),
+  estateBeneficiaryRegister: () => api.get('/api/v1/reports/estate/beneficiary-register'),
+  estateQualityCheck: () => api.get('/api/v1/reports/estate/quality-check'),
+  estateVerification: () => api.get('/api/v1/reports/estate/verification'),
+  estateOfficerProductivity: () => api.get('/api/v1/reports/estate/officer-productivity'),
+  estatePhysicalTracking: () => api.get('/api/v1/reports/estate/physical-file-tracking'),
+  estateExceptions: () => api.get('/api/v1/reports/estate/exceptions'),
+  estateDigitisationSummary: (estateFileId: string) =>
+    api.get(`/api/v1/reports/estate/files/${estateFileId}/digitisation-summary`),
+  estateExportCsv: (report = 'file-status') =>
+    api.get('/api/v1/reports/estate/export.csv', { params: { report }, responseType: 'blob' }),
 };
 
 export const systemApi = {

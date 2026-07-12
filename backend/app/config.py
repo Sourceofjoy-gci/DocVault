@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     MINIO_BUCKET: str = "docuvault"
 
     OPENSEARCH_ENDPOINT: str = "opensearch:9200"
+    OPENSEARCH_SEARCH_ENABLED: bool = True
 
     JWT_SECRET_KEY: str = "dev-secret-key-change-in-production"
     JWT_ALGORITHM: str = "HS256"

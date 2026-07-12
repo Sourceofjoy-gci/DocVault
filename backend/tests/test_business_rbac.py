@@ -1,0 +1,313 @@
+"""Business RBAC tests for estate digitisation."""
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+import app.models as models
+from app.services import rbac
+
+
+def test_system_administrator_role_includes_every_application_permission():
+    permission_keys = {item["permission_key"] for item in rbac.DEFAULT_PERMISSIONS}
+
+    assert rbac.ROLE_PERMISSION_KEYS["system_administrator"] == permission_keys
+
+
+async def register_and_login(
+    client: AsyncClient,
+    email: str,
+    password: str = "password123",
+) -> tuple[dict, str]:
+    await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": password, "display_name": email.split("@")[0]},
+    )
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        params={"email": email, "password": password},
+    )
+    token = login_resp.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    me_resp = await client.get("/api/v1/auth/me", headers=headers)
+    return headers, me_resp.json()["id"]
+
+
+async def set_legacy_role(db: AsyncSession, email: str, role: str) -> None:
+    result = await db.execute(select(models.User).where(models.User.email == email))
+    user = result.scalar_one()
+    user.role = role
+    await db.commit()
+
+
+async def create_workspace(client: AsyncClient, headers: dict, name: str = "Estate Workspace") -> str:
+    resp = await client.post(
+        "/api/v1/workspaces",
+        json={"name": name, "type": "records"},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
+
+
+def estate_payload(workspace_id: str) -> dict:
+    return {
+        "workspace_id": workspace_id,
+        "estate_file_no": "RBAC/123/2026",
+        "deceased_first_names": "Thandi",
+        "deceased_surname": "Mamba",
+        "masters_number": "M/123/2026",
+        "digitisation_status": "draft",
+        "metadata": {
+            "file_identification": {
+                "estate_file_no": "RBAC/123/2026",
+                "estate_of_late": "Thandi Mamba",
+                "physical_file_location": "Registry A",
+            },
+            "quality_check": {
+                "physical_file_seen": "yes",
+                "file_cover_captured": "yes",
+            },
+        },
+    }
+
+
+async def assign_role(
+    client: AsyncClient,
+    admin_headers: dict,
+    user_id: str,
+    role_slug: str,
+) -> None:
+    response = await client.post(
+        f"/api/v1/rbac/users/{user_id}/roles",
+        json={"role_slug": role_slug},
+        headers=admin_headers,
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_default_business_roles_and_permissions_are_exposed(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    admin_email = "rbac-admin-list@test.com"
+    admin_headers, _admin_id = await register_and_login(client, admin_email)
+    await set_legacy_role(db_session, admin_email, "admin")
+
+    roles_resp = await client.get("/api/v1/rbac/roles", headers=admin_headers)
+    permissions_resp = await client.get("/api/v1/rbac/permissions", headers=admin_headers)
+    matrix_resp = await client.get("/api/v1/rbac/matrix", headers=admin_headers)
+
+    assert roles_resp.status_code == 200, roles_resp.text
+    assert permissions_resp.status_code == 200, permissions_resp.text
+    assert matrix_resp.status_code == 200, matrix_resp.text
+    role_slugs = {role["slug"] for role in roles_resp.json()}
+    assert {
+        "master",
+        "deputy_master",
+        "assistant_master",
+        "records_clerk",
+        "estate_examiner",
+        "system_administrator",
+        "data_capture_officer",
+    } <= role_slugs
+    permission_keys = {permission["permission_key"] for permission in permissions_resp.json()}
+    assert {"file.verify", "roles.assign", "reports.export", "physical_file.update_movement"} <= permission_keys
+    assert matrix_resp.json()["data_capture_officer"]["file.verify"] is False
+    assert matrix_resp.json()["system_administrator"]["file.edit.draft"] is True
+
+
+@pytest.mark.asyncio
+async def test_data_capture_officer_can_edit_draft_but_cannot_verify_own_record(
+    client: AsyncClient,
+):
+    headers, _user_id = await register_and_login(client, "rbac-capture@test.com")
+    workspace_id = await create_workspace(client, headers)
+    create_resp = await client.post("/api/v1/estate-files", json=estate_payload(workspace_id), headers=headers)
+    assert create_resp.status_code == 201, create_resp.text
+    estate_file_id = create_resp.json()["id"]
+
+    update_resp = await client.patch(
+        f"/api/v1/estate-files/{estate_file_id}",
+        json={"metadata": {**create_resp.json()["metadata"], "capture_note": "updated draft"}},
+        headers=headers,
+    )
+    verify_resp = await client.post(
+        f"/api/v1/estate-files/{estate_file_id}/verify",
+        json={"remarks": "Looks complete"},
+        headers=headers,
+    )
+
+    assert update_resp.status_code == 200, update_resp.text
+    assert verify_resp.status_code == 403
+    assert "cannot verify" in verify_resp.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_capture_creator_can_edit_captured_record_before_verification(
+    client: AsyncClient,
+):
+    headers, _user_id = await register_and_login(client, "rbac-captured-edit-owner@test.com")
+    workspace_id = await create_workspace(client, headers, "Captured edit workspace")
+    payload = estate_payload(workspace_id)
+    payload["digitisation_status"] = "captured"
+    create_resp = await client.post("/api/v1/estate-files", json=payload, headers=headers)
+    assert create_resp.status_code == 201, create_resp.text
+    estate_file_id = create_resp.json()["id"]
+
+    updated_metadata = {
+        **create_resp.json()["metadata"],
+        "capture_note": "Corrected after marking capture complete",
+    }
+    update_resp = await client.patch(
+        f"/api/v1/estate-files/{estate_file_id}",
+        json={"estate_file_no": "RBAC/124/2026", "metadata": updated_metadata},
+        headers=headers,
+    )
+
+    assert update_resp.status_code == 200, update_resp.text
+    assert update_resp.json()["estate_file_no"] == "RBAC/124/2026"
+    assert update_resp.json()["metadata"]["capture_note"] == "Corrected after marking capture complete"
+
+
+@pytest.mark.asyncio
+async def test_capture_creator_can_edit_submitted_record_before_verification(
+    client: AsyncClient,
+):
+    headers, _user_id = await register_and_login(client, "rbac-submitted-edit-owner@test.com")
+    workspace_id = await create_workspace(client, headers, "Submitted edit workspace")
+    payload = estate_payload(workspace_id)
+    payload["digitisation_status"] = "submitted_quality_check"
+    create_resp = await client.post("/api/v1/estate-files", json=payload, headers=headers)
+    assert create_resp.status_code == 201, create_resp.text
+    estate_file_id = create_resp.json()["id"]
+
+    updated_metadata = {
+        **create_resp.json()["metadata"],
+        "capture_note": "Corrected after quality check submission",
+    }
+    update_resp = await client.patch(
+        f"/api/v1/estate-files/{estate_file_id}",
+        json={"metadata": updated_metadata},
+        headers=headers,
+    )
+
+    assert update_resp.status_code == 200, update_resp.text
+    assert update_resp.json()["metadata"]["capture_note"] == "Corrected after quality check submission"
+
+
+@pytest.mark.asyncio
+async def test_capture_officer_cannot_edit_another_users_captured_record(
+    client: AsyncClient,
+):
+    owner_headers, _owner_id = await register_and_login(client, "rbac-captured-owner@test.com")
+    workspace_id = await create_workspace(client, owner_headers, "Captured owner workspace")
+    payload = estate_payload(workspace_id)
+    payload["digitisation_status"] = "captured"
+    create_resp = await client.post("/api/v1/estate-files", json=payload, headers=owner_headers)
+    assert create_resp.status_code == 201, create_resp.text
+    estate_file_id = create_resp.json()["id"]
+
+    other_headers, _other_id = await register_and_login(client, "rbac-captured-other@test.com")
+    update_resp = await client.patch(
+        f"/api/v1/estate-files/{estate_file_id}",
+        json={"metadata": {**create_resp.json()["metadata"], "capture_note": "Unauthorized edit"}},
+        headers=other_headers,
+    )
+
+    assert update_resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_capture_creator_cannot_edit_verified_record(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    admin_email = "rbac-verified-lock-admin@test.com"
+    admin_headers, _admin_id = await register_and_login(client, admin_email)
+    await set_legacy_role(db_session, admin_email, "admin")
+    capture_headers, _capture_id = await register_and_login(client, "rbac-verified-lock-owner@test.com")
+    workspace_id = await create_workspace(client, capture_headers, "Verified lock workspace")
+    payload = estate_payload(workspace_id)
+    payload["digitisation_status"] = "submitted_quality_check"
+    create_resp = await client.post("/api/v1/estate-files", json=payload, headers=capture_headers)
+    assert create_resp.status_code == 201, create_resp.text
+    estate_file_id = create_resp.json()["id"]
+
+    verify_resp = await client.post(
+        f"/api/v1/estate-files/{estate_file_id}/verify",
+        json={"remarks": "Verified by administrator"},
+        headers=admin_headers,
+    )
+    update_resp = await client.patch(
+        f"/api/v1/estate-files/{estate_file_id}",
+        json={"metadata": {**create_resp.json()["metadata"], "capture_note": "Edit after verification"}},
+        headers=capture_headers,
+    )
+
+    assert verify_resp.status_code == 200, verify_resp.text
+    assert update_resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_system_administrator_can_assign_roles_and_edit_estate_content(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    admin_email = "rbac-admin-assign@test.com"
+    admin_headers, _admin_id = await register_and_login(client, admin_email)
+    await set_legacy_role(db_session, admin_email, "admin")
+    capture_headers, capture_id = await register_and_login(client, "rbac-capture-owner@test.com")
+    workspace_id = await create_workspace(client, capture_headers)
+    create_resp = await client.post("/api/v1/estate-files", json=estate_payload(workspace_id), headers=capture_headers)
+    estate_file_id = create_resp.json()["id"]
+
+    assign_resp = await client.post(
+        f"/api/v1/rbac/users/{capture_id}/roles",
+        json={"role_slug": "records_clerk"},
+        headers=admin_headers,
+    )
+    admin_edit_resp = await client.patch(
+        f"/api/v1/estate-files/{estate_file_id}",
+        json={"metadata": {"file_identification": {"estate_of_late": "Changed by admin"}}},
+        headers=admin_headers,
+    )
+
+    assert assign_resp.status_code == 200, assign_resp.text
+    assert admin_edit_resp.status_code == 200, admin_edit_resp.text
+
+
+@pytest.mark.asyncio
+async def test_records_clerk_can_update_physical_movement_but_cannot_verify(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    admin_email = "rbac-admin-records@test.com"
+    admin_headers, _admin_id = await register_and_login(client, admin_email)
+    await set_legacy_role(db_session, admin_email, "admin")
+    clerk_headers, clerk_id = await register_and_login(client, "rbac-records-clerk@test.com")
+    await assign_role(client, admin_headers, clerk_id, "records_clerk")
+    workspace_id = await create_workspace(client, clerk_headers)
+    create_resp = await client.post("/api/v1/estate-files", json=estate_payload(workspace_id), headers=clerk_headers)
+    estate_file_id = create_resp.json()["id"]
+
+    movement_resp = await client.post(
+        f"/api/v1/estate-files/{estate_file_id}/physical-movement",
+        json={
+            "movement_status": "removed",
+            "physical_file_location": "Digitisation desk 4",
+            "comment": "Issued for scanning",
+        },
+        headers=clerk_headers,
+    )
+    verify_resp = await client.post(
+        f"/api/v1/estate-files/{estate_file_id}/verify",
+        json={"remarks": "Registry check complete"},
+        headers=clerk_headers,
+    )
+
+    assert movement_resp.status_code == 200, movement_resp.text
+    assert movement_resp.json()["metadata"]["physical_file_movement"]["movement_status"] == "removed"
+    assert verify_resp.status_code == 403

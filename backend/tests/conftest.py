@@ -5,6 +5,7 @@ import os
 os.environ["CELERY_TASK_ALWAYS_EAGER"] = "1"
 os.environ["CELERY_BROKER_URL"] = "memory://"
 os.environ["CELERY_RESULT_BACKEND"] = "cache+memory://"
+os.environ["OPENSEARCH_SEARCH_ENABLED"] = "false"
 
 import pytest
 import pytest_asyncio
@@ -357,6 +358,32 @@ class BackupJob(Base):
     completed_at: Mapped[datetime.datetime | None] = mapped_column(nullable=True)
 
 
+class EstateFile(Base):
+    __tablename__ = "estate_files"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column()
+    folder_id: Mapped[uuid.UUID] = mapped_column(unique=True, index=True)
+    estate_file_no: Mapped[str] = mapped_column(index=True)
+    deceased_first_names: Mapped[str] = mapped_column()
+    deceased_surname: Mapped[str] = mapped_column()
+    deceased_full_name: Mapped[str] = mapped_column(index=True)
+    masters_number: Mapped[str | None] = mapped_column(index=True, nullable=True)
+    folder_name: Mapped[str] = mapped_column()
+    digitisation_status: Mapped[str] = mapped_column(default="draft")
+    metadata_payload: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
+    scan_folders: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by_id: Mapped[uuid.UUID] = mapped_column()
+    updated_by_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    assigned_to_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True, index=True)
+    submitted_at: Mapped[datetime.datetime | None] = mapped_column(nullable=True)
+    reviewed_by_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    reviewed_at: Mapped[datetime.datetime | None] = mapped_column(nullable=True)
+    verified_by_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    verified_at: Mapped[datetime.datetime | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(default=datetime.datetime.utcnow)
+    updated_at: Mapped[datetime.datetime] = mapped_column(default=datetime.datetime.utcnow)
+
+
 class MetadataField(Base):
     __tablename__ = "metadata_fields"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -443,6 +470,59 @@ class ResourcePermission(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(default=datetime.datetime.utcnow)
 
 
+class Role(Base):
+    __tablename__ = "roles"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    role_name: Mapped[str] = mapped_column(unique=True, index=True)
+    slug: Mapped[str] = mapped_column(unique=True, index=True)
+    description: Mapped[str] = mapped_column(default="")
+    role_level: Mapped[int] = mapped_column(default=0)
+    is_system_role: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(default=datetime.datetime.utcnow)
+    updated_at: Mapped[datetime.datetime] = mapped_column(default=datetime.datetime.utcnow)
+
+
+class Permission(Base):
+    __tablename__ = "permissions"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    permission_key: Mapped[str] = mapped_column(unique=True, index=True)
+    permission_name: Mapped[str] = mapped_column()
+    module: Mapped[str] = mapped_column(index=True)
+    description: Mapped[str] = mapped_column(default="")
+
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+    __table_args__ = (
+        UniqueConstraint("role_id", "permission_id", name="uq_role_permissions_role_permission"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    role_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    permission_id: Mapped[uuid.UUID] = mapped_column(index=True)
+
+
+class UserRole(Base):
+    __tablename__ = "user_roles"
+    __table_args__ = (
+        UniqueConstraint("user_id", "role_id", name="uq_user_roles_user_role"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    role_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    assigned_by: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    assigned_at: Mapped[datetime.datetime] = mapped_column(default=datetime.datetime.utcnow)
+
+
+class UserAccessScope(Base):
+    __tablename__ = "user_access_scope"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    scope_type: Mapped[str] = mapped_column(index=True)
+    region_id: Mapped[str | None] = mapped_column(nullable=True)
+    office_id: Mapped[str | None] = mapped_column(nullable=True)
+    assigned_file_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+
+
 class AuditEntry(Base):
     __tablename__ = "audit_entries"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -504,6 +584,8 @@ app.models.SyncEvent = SyncEvent
 app.models.__dict__["SyncEvent"] = SyncEvent
 app.models.BackupJob = BackupJob
 app.models.__dict__["BackupJob"] = BackupJob
+app.models.EstateFile = EstateFile
+app.models.__dict__["EstateFile"] = EstateFile
 app.models.MetadataField = MetadataField
 app.models.__dict__["MetadataField"] = MetadataField
 app.models.MetadataValue = MetadataValue
@@ -522,6 +604,16 @@ app.models.WorkspaceMember = WorkspaceMember
 app.models.__dict__["WorkspaceMember"] = WorkspaceMember
 app.models.ResourcePermission = ResourcePermission
 app.models.__dict__["ResourcePermission"] = ResourcePermission
+app.models.Role = Role
+app.models.__dict__["Role"] = Role
+app.models.Permission = Permission
+app.models.__dict__["Permission"] = Permission
+app.models.RolePermission = RolePermission
+app.models.__dict__["RolePermission"] = RolePermission
+app.models.UserRole = UserRole
+app.models.__dict__["UserRole"] = UserRole
+app.models.UserAccessScope = UserAccessScope
+app.models.__dict__["UserAccessScope"] = UserAccessScope
 app.models.AuditEntry = AuditEntry
 app.models.__dict__["AuditEntry"] = AuditEntry
 
@@ -619,6 +711,16 @@ governance_api.__dict__["LegalHold"] = LegalHold
 governance_api.FileRecord = FileRecord
 governance_api.__dict__["FileRecord"] = FileRecord
 
+import app.api.v1.estate_files as estate_files_api
+estate_files_api.User = User
+estate_files_api.__dict__["User"] = User
+estate_files_api.Workspace = Workspace
+estate_files_api.__dict__["Workspace"] = Workspace
+estate_files_api.Folder = Folder
+estate_files_api.__dict__["Folder"] = Folder
+estate_files_api.EstateFile = EstateFile
+estate_files_api.__dict__["EstateFile"] = EstateFile
+
 
 _test_engine = None
 _test_session_maker = None
@@ -657,6 +759,11 @@ async def client(db_session):
 
     # Clear all tables to prevent cross-test pollution
     from sqlalchemy import delete as sqla_delete
+    await db_session.execute(sqla_delete(UserAccessScope))
+    await db_session.execute(sqla_delete(UserRole))
+    await db_session.execute(sqla_delete(RolePermission))
+    await db_session.execute(sqla_delete(Permission))
+    await db_session.execute(sqla_delete(Role))
     await db_session.execute(sqla_delete(ResourcePermission))
     await db_session.execute(sqla_delete(WorkspaceMember))
     await db_session.execute(sqla_delete(GroupMember))
@@ -686,6 +793,7 @@ async def client(db_session):
     await db_session.execute(sqla_delete(UploadSession))
     await db_session.execute(sqla_delete(FileVersion))
     await db_session.execute(sqla_delete(FileRecord))
+    await db_session.execute(sqla_delete(EstateFile))
     await db_session.execute(sqla_delete(Folder))
     await db_session.execute(sqla_delete(Workspace))
     await db_session.execute(sqla_delete(AuditEntry))

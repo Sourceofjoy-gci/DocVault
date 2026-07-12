@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_active_user
 from app.core import hash_password, verify_password, create_access_token, create_refresh_token, decode_access_token
 from app.models import User
+from app.services import rbac
 from app.tasks.audit import log_audit
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -45,6 +46,9 @@ class UserResponse(BaseModel):
     display_name: str
     role: str
     is_active: bool
+    roles: list[str] = []
+    role_slugs: list[str] = []
+    permissions: list[str] = []
 
     model_config = {"from_attributes": True}
 
@@ -129,13 +133,17 @@ async def refresh(data: RefreshRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserResponse)
-async def me(user: User = Depends(get_current_active_user)):
+async def me(user: User = Depends(get_current_active_user), db: AsyncSession = Depends(get_db)):
+    role_slugs = sorted(await rbac.effective_role_slugs(db, user))
     return UserResponse(
         id=str(user.id),
         email=user.email,
         display_name=user.display_name,
         role=user.role,
         is_active=user.is_active,
+        roles=[rbac.role_name_for_slug(slug) for slug in role_slugs],
+        role_slugs=role_slugs,
+        permissions=sorted(await rbac.effective_permissions(db, user)),
     )
 
 

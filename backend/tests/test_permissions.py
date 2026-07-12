@@ -1,11 +1,15 @@
 """Permission and sharing API tests."""
 
 import io
+import uuid
 from unittest.mock import MagicMock
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
+from app.models import User
+from app.services import permissions, rbac
 
 async def register_and_login(
     client: AsyncClient,
@@ -24,6 +28,20 @@ async def register_and_login(
     headers = {"Authorization": f"Bearer {token}"}
     me_resp = await client.get("/api/v1/auth/me", headers=headers)
     return headers, me_resp.json()["id"]
+
+
+async def make_system_administrator(client: AsyncClient, db_session, email: str) -> tuple[dict, str]:
+    headers, user_id = await register_and_login(client, email)
+    result = await db_session.execute(select(User).where(User.email == email))
+    user = result.scalar_one()
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=user.id,
+        role_slug="system_administrator",
+        assigned_by=user.id,
+    )
+    await db_session.commit()
+    return headers, user_id
 
 
 async def create_workspace(client: AsyncClient, headers: dict, name: str) -> str:
@@ -96,11 +114,7 @@ class MockMinIOClient:
 
     def get_object(self, Bucket, Key):
         data = self._storage.get(Key, b"")
-        obj = MagicMock()
-        obj.read.return_value = data
-        obj.read_chunk = lambda size: [data[i : i + size] for i in range(0, len(data), size)]
-        obj.close = MagicMock()
-        return obj
+        return {"Body": io.BytesIO(data)}
 
     def generate_presigned_url(self, ClientMethod, Params, ExpiresIn):
         return f"http://minio.mock/{Params['Key']}?expires={ExpiresIn}"
@@ -369,6 +383,94 @@ async def test_search_only_returns_accessible_files(client: AsyncClient, mock_mi
 
 
 @pytest.mark.asyncio
+async def test_system_administrator_has_owner_access_to_all_user_uploaded_files(
+    client: AsyncClient,
+    db_session,
+    mock_minio,
+):
+    owner_headers, _owner_id = await register_and_login(client, "perm-owner-admin-bypass@test.com")
+    admin_headers, _admin_id = await make_system_administrator(
+        client,
+        db_session,
+        "perm-system-admin-bypass@test.com",
+    )
+    workspace_id = await create_workspace(client, owner_headers, "Admin bypass workspace")
+    folder_id = await create_folder(client, owner_headers, workspace_id, "Admin bypass folder")
+    file_id = await upload_text_file(
+        client,
+        owner_headers,
+        folder_id,
+        "admin-visible.txt",
+        b"admin bypass fixture",
+    )
+
+    workspace_response = await client.get("/api/v1/workspaces", headers=admin_headers)
+    contents_response = await client.get(f"/api/v1/folders/{folder_id}/contents", headers=admin_headers)
+    info_response = await client.get(f"/api/v1/files/{file_id}/info", headers=admin_headers)
+    download_response = await client.get(f"/api/v1/files/{file_id}", headers=admin_headers)
+    rename_response = await client.patch(
+        f"/api/v1/files/{file_id}",
+        json={"name": "renamed-by-admin.txt"},
+        headers=admin_headers,
+    )
+
+    assert workspace_response.status_code == 200
+    workspace_summary = next(workspace for workspace in workspace_response.json() if workspace["id"] == workspace_id)
+    assert workspace_summary["owner_display_name"] == "perm-owner-admin-bypass"
+    assert workspace_summary["owner_email"] == "perm-owner-admin-bypass@test.com"
+    assert workspace_summary["folder_count"] == 1
+    assert workspace_summary["file_count"] == 1
+    assert workspace_summary["storage_bytes"] == len(b"admin bypass fixture")
+    assert workspace_summary["last_activity_at"]
+    assert contents_response.status_code == 200
+    assert file_id in {item["id"] for item in contents_response.json()["items"]}
+    assert info_response.status_code == 200
+    assert info_response.json()["id"] == file_id
+    assert download_response.status_code == 200
+    assert download_response.content == b"admin bypass fixture"
+    assert rename_response.status_code == 200
+    assert rename_response.json()["name"] == "renamed-by-admin.txt"
+
+
+@pytest.mark.asyncio
+async def test_system_administrator_permission_bypass_returns_owner_level(
+    client: AsyncClient,
+    db_session,
+    mock_minio,
+):
+    owner_headers, _owner_id = await register_and_login(client, "perm-owner-level-source@test.com")
+    _admin_headers, admin_id = await make_system_administrator(
+        client,
+        db_session,
+        "perm-owner-level-admin@test.com",
+    )
+    workspace_id = await create_workspace(client, owner_headers, "Owner level workspace")
+    folder_id = await create_folder(client, owner_headers, workspace_id, "Owner level folder")
+    file_id = await upload_text_file(
+        client,
+        owner_headers,
+        folder_id,
+        "owner-level.txt",
+        b"owner permission fixture",
+    )
+    result = await db_session.execute(select(User).where(User.id == uuid.UUID(admin_id)))
+    admin = result.scalar_one()
+
+    workspace_level = await permissions.get_effective_permission(
+        db_session,
+        admin,
+        "workspace",
+        uuid.UUID(workspace_id),
+    )
+    folder_level = await permissions.get_effective_permission(db_session, admin, "folder", uuid.UUID(folder_id))
+    file_level = await permissions.get_effective_permission(db_session, admin, "file", uuid.UUID(file_id))
+
+    assert workspace_level == "owner"
+    assert folder_level == "owner"
+    assert file_level == "owner"
+
+
+@pytest.mark.asyncio
 async def test_shared_with_me_lists_explicit_grants(client: AsyncClient, mock_minio):
     owner_headers, owner_id = await register_and_login(client, "perm-owner-shared@test.com")
     recipient_headers, recipient_id = await register_and_login(client, "perm-recipient-shared@test.com")
@@ -388,6 +490,99 @@ async def test_shared_with_me_lists_explicit_grants(client: AsyncClient, mock_mi
     assert response.status_code == 200
     items = response.json()
     assert len(items) == 1
+    assert items[0]["resource_type"] == "file"
     assert items[0]["id"] == file_id
     assert items[0]["permission_level"] == "viewer"
     assert items[0]["shared_by"] == owner_id
+
+
+@pytest.mark.asyncio
+async def test_shared_with_me_lists_explicit_folder_grants_and_allows_navigation(
+    client: AsyncClient,
+    mock_minio,
+):
+    owner_headers, owner_id = await register_and_login(client, "perm-owner-shared-folder@test.com")
+    recipient_headers, recipient_id = await register_and_login(client, "perm-recipient-shared-folder@test.com")
+    workspace_id = await create_workspace(client, owner_headers, "Shared folder workspace")
+    folder_id = await create_folder(client, owner_headers, workspace_id, "Shared folder")
+    file_id = await upload_text_file(
+        client,
+        owner_headers,
+        folder_id,
+        "folder-shared-file.txt",
+        b"folder grant fixture",
+    )
+    await grant_user_permission(client, owner_headers, recipient_id, "folder", folder_id, "viewer")
+
+    response = await client.get("/api/v1/files/shared-with-me", headers=recipient_headers)
+    contents_response = await client.get(f"/api/v1/folders/{folder_id}/contents", headers=recipient_headers)
+    file_info_response = await client.get(f"/api/v1/files/{file_id}/info", headers=recipient_headers)
+
+    assert response.status_code == 200
+    items = response.json()
+    assert len(items) == 1
+    assert items[0]["resource_type"] == "folder"
+    assert items[0]["id"] == folder_id
+    assert items[0]["name"] == "Shared folder"
+    assert items[0]["permission_level"] == "viewer"
+    assert items[0]["shared_by"] == owner_id
+    assert contents_response.status_code == 200
+    assert [item["id"] for item in contents_response.json()["items"]] == [file_id]
+    assert file_info_response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_shared_with_me_lists_group_folder_grants(
+    client: AsyncClient,
+    mock_minio,
+):
+    owner_headers, owner_id = await register_and_login(client, "perm-owner-shared-group-folder@test.com")
+    recipient_headers, recipient_id = await register_and_login(client, "perm-recipient-shared-group-folder@test.com")
+    workspace_id = await create_workspace(client, owner_headers, "Shared group folder workspace")
+    folder_id = await create_folder(client, owner_headers, workspace_id, "Shared group folder")
+    file_id = await upload_text_file(
+        client,
+        owner_headers,
+        folder_id,
+        "group-folder-shared-file.txt",
+        b"group folder grant fixture",
+    )
+    group_resp = await client.post(
+        "/api/v1/permissions/groups",
+        json={"name": "Folder Share Group"},
+        headers=owner_headers,
+    )
+    assert group_resp.status_code == 201
+    group_id = group_resp.json()["id"]
+    member_resp = await client.post(
+        f"/api/v1/permissions/groups/{group_id}/members",
+        json={"user_id": recipient_id},
+        headers=owner_headers,
+    )
+    assert member_resp.status_code == 201
+    grant_resp = await client.post(
+        "/api/v1/permissions",
+        json={
+            "subject_type": "group",
+            "subject_id": group_id,
+            "resource_type": "folder",
+            "resource_id": folder_id,
+            "permission_level": "viewer",
+        },
+        headers=owner_headers,
+    )
+    assert grant_resp.status_code == 201
+
+    response = await client.get("/api/v1/files/shared-with-me", headers=recipient_headers)
+    contents_response = await client.get(f"/api/v1/folders/{folder_id}/contents", headers=recipient_headers)
+
+    assert response.status_code == 200
+    items = response.json()
+    assert len(items) == 1
+    assert items[0]["resource_type"] == "folder"
+    assert items[0]["id"] == folder_id
+    assert items[0]["name"] == "Shared group folder"
+    assert items[0]["permission_level"] == "viewer"
+    assert items[0]["shared_by"] == owner_id
+    assert contents_response.status_code == 200
+    assert [item["id"] for item in contents_response.json()["items"]] == [file_id]

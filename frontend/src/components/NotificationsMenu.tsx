@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bell, CheckCheck, Inbox } from 'lucide-react';
 import { notificationsApi } from '../api/client';
 import type { Notification } from '../types';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Skeleton } from '@/components/ui/skeleton';
 
 function formatDate(value: string) {
   return new Date(value).toLocaleString();
@@ -32,10 +44,9 @@ export default function NotificationsMenu() {
     load();
   }, [load]);
 
-  const toggle = async () => {
-    const nextOpen = !open;
+  const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (nextOpen) await load();
+    if (nextOpen) void load();
   };
 
   const markRead = async (id: string) => {
@@ -48,81 +59,79 @@ export default function NotificationsMenu() {
   };
 
   return (
-    <div style={{ position: 'relative' }}>
-      <button
-        onClick={() => { void toggle(); }}
-        style={{
-          border: '1px solid #d1d5db',
-          background: '#fff',
-          borderRadius: 6,
-          padding: '6px 10px',
-          cursor: 'pointer',
-          fontSize: 12,
-          color: '#374151',
-        }}
-      >
-        Notifications{unreadCount > 0 ? ` (${unreadCount})` : ''}
-      </button>
-      {open && (
-        <div
-          style={{
-            position: 'absolute',
-            right: 0,
-            top: 36,
-            width: 320,
-            maxHeight: 420,
-            overflow: 'auto',
-            border: '1px solid #e5e7eb',
-            borderRadius: 8,
-            background: '#fff',
-            boxShadow: '0 16px 40px rgba(15, 23, 42, 0.16)',
-            zIndex: 20,
-          }}
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="outline"
+          size="icon-lg"
+          className="relative sm:h-8 sm:w-auto sm:px-2.5"
+          aria-label="Notifications"
         >
-          <div style={{ padding: '10px 12px', borderBottom: '1px solid #f1f5f9', fontWeight: 600, fontSize: 13 }}>
-            Notifications
-          </div>
-          <div style={{ padding: 12 }}>
+          <Bell data-icon="inline-start" />
+          <span className="hidden sm:inline">Notifications</span>
+          {unreadCount > 0 ? (
+            <Badge className="absolute -right-1 -top-1 h-5 min-w-5 justify-center rounded-full px-1 text-xs sm:static sm:-mr-1 sm:ml-1">
+              {unreadCount}
+            </Badge>
+          ) : null}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-80">
+        <DropdownMenuLabel>Notifications</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <div className="max-h-96 overflow-auto p-2">
             {loading ? (
-              <p style={{ color: '#94a3b8', margin: 0 }}>Loading notifications...</p>
+              <div className="flex flex-col gap-3 p-2" aria-label="Loading notifications">
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-2/3" />
+              </div>
             ) : notifications.length === 0 ? (
-              <p style={{ color: '#94a3b8', margin: 0 }}>No notifications.</p>
+              <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
+                <Inbox className="size-8 text-muted-foreground" aria-hidden="true" />
+                <p className="text-sm font-medium">No notifications</p>
+                <p className="text-xs text-muted-foreground">Important archive activity will appear here.</p>
+              </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="flex flex-col gap-2">
                 {notifications.map((notification) => (
-                  <div
-                    key={notification.id}
-                    style={{
-                      paddingBottom: 10,
-                      borderBottom: '1px solid #f1f5f9',
-                      color: notification.is_read ? '#64748b' : '#111827',
-                    }}
-                  >
-                    <div style={{ fontSize: 12, lineHeight: 1.4 }}>{notification.message}</div>
-                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>{formatDate(notification.created_at)}</div>
-                    {!notification.is_read && (
-                      <button
-                        onClick={() => { void markRead(notification.id); }}
-                        style={{
-                          marginTop: 6,
-                          padding: '3px 8px',
-                          border: '1px solid #d1d5db',
-                          borderRadius: 5,
-                          background: 'none',
-                          cursor: 'pointer',
-                          fontSize: 11,
-                        }}
-                      >
-                        Mark read
-                      </button>
-                    )}
+                  <div key={notification.id} className="rounded-lg border bg-background p-3">
+                    <div className="flex items-start gap-2">
+                      <span
+                        className={
+                          notification.is_read
+                            ? 'mt-1 size-2 rounded-full bg-muted'
+                            : 'mt-1 size-2 rounded-full bg-primary'
+                        }
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className={notification.is_read ? 'text-sm text-muted-foreground' : 'text-sm font-medium'}>
+                          {notification.message}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">{formatDate(notification.created_at)}</p>
+                        {!notification.is_read ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="mt-2"
+                            onClick={() => { void markRead(notification.id); }}
+                          >
+                            <CheckCheck data-icon="inline-start" />
+                            Mark read
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </div>
-        </div>
-      )}
-    </div>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
