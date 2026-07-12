@@ -41,3 +41,17 @@ GitHub Actions retains backend JUnit, coverage, warning/test logs; frontend JUni
 test, TypeScript and build logs plus the built `dist`; migration output; Compose
 validation output; and image-build logs for 90 days. The successful workflow URL
 for the immutable candidate must be linked in the release record before approval.
+
+## Dependency lock maintenance
+
+Backend CI dependencies are compiled from `backend/requirements-ci.in` with
+Python 3.11 and pip-tools 7.5.2. Regenerate the hash-locked file from `backend`:
+
+```sh
+python -m pip install pip-tools==7.5.2
+python -m piptools compile --generate-hashes --resolver=backtracking \
+  --output-file=requirements.lock requirements-ci.in
+```
+
+Review and commit both the input and generated lock together. CI uses
+`pip install --require-hashes` and fails if any dependency or hash is absent.

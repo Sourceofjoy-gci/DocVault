@@ -53,8 +53,8 @@ Verified in the isolated worktree on 2026-07-12:
 
 ## CI release-gate evidence
 
-- Workflow: `.github/workflows/release-gates.yml`
-- Required aggregate check: `Release gate`
+- Workflow definition exists: `.github/workflows/release-gates.yml`
+- Intended required aggregate check: `Release gate` (remote enforcement pending).
 - Successful release-commit run URL: Pending first remote workflow run.
 - Branch protection confirmation: Pending repository administrator configuration.
 
