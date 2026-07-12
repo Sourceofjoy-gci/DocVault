@@ -1,4 +1,4 @@
-"""Seed admin user.
+"""Reserved migration (historically seeded an unsafe development administrator).
 
 Revision ID: 002_seed_admin_user
 Revises: 001_initial_schema
@@ -19,26 +19,10 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # admin@example.com / admin123
-    # password_hash is bcrypt hash of "admin123"
-    # generated with: passlib.hash.bcrypt.hash("admin123")
-    op.execute(
-        """
-        INSERT INTO users (id, email, password_hash, display_name, role, is_active, created_at, updated_at)
-        VALUES (
-            uuid_generate_v4(),
-            'admin@example.com',
-            '$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewY5GyYuN7sMYC1O',
-            'Admin User',
-            'admin',
-            true,
-            NOW(),
-            NOW()
-        )
-        ON CONFLICT (email) DO NOTHING
-        """
-    )
+    # Production administrators must be provisioned through the documented,
+    # audited bootstrap procedure with an externally generated credential.
+    pass
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM users WHERE email = 'admin@example.com'")
+    pass

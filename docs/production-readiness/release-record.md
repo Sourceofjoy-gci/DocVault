@@ -59,6 +59,11 @@ Verified in the isolated worktree on 2026-07-12:
   on commit `d8fb7760149812aef92d2c9ea9a3726572b940d2`.
 - Remote results: backend, frontend, migration graph, Compose configuration,
   production image builds, and aggregate release gate all passed.
+- Immutable-artifact gate: [GitHub Actions run 29211238697](https://github.com/Sourceofjoy-gci/DocVault/actions/runs/29211238697)
+  passed on commit `e6406756d27fbe06368a2ba35f4e6c373ee838d8`.
+  It built the application images once, generated SBOMs, found no blocking
+  HIGH/CRITICAL image vulnerabilities, published immutable GHCR digests, and
+  verified identical staging and production promotion inputs.
 - Branch protection confirmation: Accepted process exception. GitHub returned
   HTTP 403 because
   branch protection is unavailable for this private repository on its current
@@ -71,8 +76,9 @@ Verified in the isolated worktree on 2026-07-12:
 
 - CI passes, but branch-protection enforcement is covered by a temporary,
   explicitly accepted manual release-control exception.
-- Production artifacts and service images are not yet immutable or hardened.
-- Development credentials and insecure defaults remain in deployable configuration.
+- The approved secret manager, production certificates, and least-privilege
+  service accounts are not yet provisioned; staging secret-rotation evidence is
+  still required before deployment approval.
 - Backup and restore workers are placeholders and do not create restorable data.
 - Readiness, application metrics, dashboards, and alerts are incomplete.
 - Security findings and dependency audit results have not been dispositioned.

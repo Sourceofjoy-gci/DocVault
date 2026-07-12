@@ -1,27 +1,145 @@
-"""Application configuration from environment variables."""
+"""Application configuration from environment variables.
 
+Development conveniences are defaults; production values are deliberately
+validated as one unit so an unsafe process exits before the ASGI server starts.
+"""
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from urllib.parse import parse_qs, unquote, urlparse
+from pathlib import Path
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    APP_ENV: str = "development"
+    ALLOWED_HOSTS: str = "localhost,127.0.0.1,test,testserver"
+
     DATABASE_URL: str = "postgresql+asyncpg://docuvault:docuvault@postgres:5432/docuvault"
+    DATABASE_URL_FILE: str = ""
     REDIS_URL: str = "redis://redis:6379/0"
+    REDIS_URL_FILE: str = ""
 
     MINIO_ENDPOINT: str = "minio:9000"
     MINIO_ACCESS_KEY: str = "minioadmin"
     MINIO_SECRET_KEY: str = "minioadmin"
+    MINIO_SECRET_KEY_FILE: str = ""
     MINIO_BUCKET: str = "docuvault"
 
     OPENSEARCH_ENDPOINT: str = "opensearch:9200"
+    OPENSEARCH_USERNAME: str = ""
+    OPENSEARCH_PASSWORD: str = ""
+    OPENSEARCH_PASSWORD_FILE: str = ""
     OPENSEARCH_SEARCH_ENABLED: bool = True
 
     JWT_SECRET_KEY: str = "dev-secret-key-change-in-production"
-    JWT_ALGORITHM: str = "HS256"
+    JWT_SECRET_KEY_FILE: str = ""
+    JWT_ALGORITHM: str = ""
     JWT_EXPIRATION_MINUTES: int = 1440
 
     API_V1_PREFIX: str = "/api/v1"
+
+    @property
+    def allowed_hosts(self) -> list[str]:
+        return [host.strip() for host in self.ALLOWED_HOSTS.split(",") if host.strip()]
+
+    @model_validator(mode="after")
+    def validate_production(self) -> "Settings":
+        if self.APP_ENV not in {"development", "test", "staging", "production"}:
+            raise ValueError("APP_ENV must be development, test, staging, or production")
+        if self.APP_ENV != "production":
+            if not self.JWT_ALGORITHM:
+                self.JWT_ALGORITHM = "HS256"
+            return self
+
+        file_backed = {
+            "DATABASE_URL": self.DATABASE_URL_FILE,
+            "REDIS_URL": self.REDIS_URL_FILE,
+            "MINIO_SECRET_KEY": self.MINIO_SECRET_KEY_FILE,
+            "OPENSEARCH_PASSWORD": self.OPENSEARCH_PASSWORD_FILE,
+            "JWT_SECRET_KEY": self.JWT_SECRET_KEY_FILE,
+        }
+        for name, path in file_backed.items():
+            if not path:
+                continue
+            try:
+                value = Path(path).read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                raise ValueError(f"{name}_FILE cannot be read") from exc
+            if not value:
+                raise ValueError(f"{name}_FILE is empty")
+            setattr(self, name, value)
+
+        required = (
+            "DATABASE_URL", "REDIS_URL", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY",
+            "MINIO_SECRET_KEY", "OPENSEARCH_ENDPOINT", "OPENSEARCH_USERNAME",
+            "OPENSEARCH_PASSWORD", "JWT_SECRET_KEY", "ALLOWED_HOSTS",
+        )
+        missing = [name for name in required if not str(getattr(self, name)).strip()]
+        if missing:
+            raise ValueError(f"production configuration missing: {', '.join(missing)}")
+
+        unsafe: list[str] = []
+        known_values = {
+            "DATABASE_URL": ("docuvault:docuvault@",),
+            "REDIS_URL": ("redis://redis:6379",),
+            "MINIO_ENDPOINT": ("minio:9000",),
+            "MINIO_SECRET_KEY": ("minioadmin", "docuvaultsecret"),
+            "JWT_SECRET_KEY": ("changeme", "dev-secret"),
+        }
+        for name, markers in known_values.items():
+            value = str(getattr(self, name)).lower()
+            if any(marker in value for marker in markers):
+                unsafe.append(name)
+        if not self.REDIS_URL.startswith("rediss://"):
+            unsafe.append("REDIS_URL")
+        database = urlparse(self.DATABASE_URL)
+        ssl_mode = parse_qs(database.query).get("ssl", [""])[0].lower()
+        if database.scheme not in {"postgresql", "postgresql+asyncpg"} or ssl_mode not in {
+            "require", "verify-ca", "verify-full"
+        }:
+            unsafe.append("DATABASE_URL")
+        if not self.MINIO_ENDPOINT.startswith("https://"):
+            unsafe.append("MINIO_ENDPOINT")
+        if not self.OPENSEARCH_ENDPOINT.startswith("https://"):
+            unsafe.append("OPENSEARCH_ENDPOINT")
+        if any(
+            host == "*"
+            or "*" in host
+            or host.lower() == "localhost"
+            or host.startswith("127.")
+            or host == "::1"
+            for host in self.allowed_hosts
+        ):
+            unsafe.append("ALLOWED_HOSTS")
+        if self.JWT_ALGORITHM != "HS256":
+            unsafe.append("JWT_ALGORITHM")
+        if not 5 <= self.JWT_EXPIRATION_MINUTES <= 60:
+            unsafe.append("JWT_EXPIRATION_MINUTES")
+        if len(self.JWT_SECRET_KEY) < 32:
+            unsafe.append("JWT_SECRET_KEY")
+
+        credentials = {
+            "DATABASE_URL": unquote(database.password or ""),
+            "REDIS_URL": unquote(urlparse(self.REDIS_URL).password or ""),
+            "MINIO_SECRET_KEY": self.MINIO_SECRET_KEY,
+            "OPENSEARCH_PASSWORD": self.OPENSEARCH_PASSWORD,
+            "JWT_SECRET_KEY": self.JWT_SECRET_KEY,
+        }
+        populated = [(name, value) for name, value in credentials.items() if value]
+        reused = sorted({
+            name
+            for name, value in populated
+            if sum(value == other for _, other in populated) > 1
+        })
+        if reused:
+            raise ValueError("reused credentials are forbidden: " + ", ".join(reused))
+        if unsafe:
+            raise ValueError(
+                "unsafe production configuration: " + ", ".join(sorted(set(unsafe)))
+            )
+        return self
 
 
 settings = Settings()

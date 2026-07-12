@@ -1,15 +1,186 @@
 services:
+  postgres:
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB from the production secret manager}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER from the production secret manager}
+      POSTGRES_PASSWORD: !reset null
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+
+  minio:
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER from the production secret manager}
+      MINIO_ROOT_PASSWORD: !reset null
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/minio_root_password
+    secrets:
+      - minio_root_password
+
+  redis:
+    user: "999:999"
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        {
+          printf 'requirepass '
+          cat /run/secrets/redis_password
+          printf '\nport 0\ntls-port 6379\ntls-auth-clients no\n'
+          printf 'tls-ca-cert-file /run/secrets/redis_tls_ca\n'
+          printf 'tls-cert-file /run/secrets/redis_tls_cert\n'
+          printf 'tls-key-file /run/secrets/redis_tls_key\n'
+        } > /tmp/redis-production.conf
+        exec redis-server /tmp/redis-production.conf
+    secrets:
+      - redis_password
+      - redis_tls_ca
+      - redis_tls_cert
+      - redis_tls_key
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli --tls --cacert /run/secrets/redis_tls_ca ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  opensearch:
+    environment:
+      DISABLE_SECURITY_PLUGIN: "false"
+      DISABLE_INSTALL_DEMO_CONFIG: "false"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - export OPENSEARCH_INITIAL_ADMIN_PASSWORD="$$(cat /run/secrets/opensearch_admin_password)"; exec /usr/share/opensearch/opensearch-docker-entrypoint.sh opensearch
+    command: !reset []
+    secrets:
+      - opensearch_healthcheck
+      - opensearch_admin_password
+    healthcheck:
+      test: ["CMD-SHELL", "curl --config /run/secrets/opensearch_healthcheck --fail --silent https://localhost:9200/_cluster/health >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  production-preflight:
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+    command: ["python", "-m", "app.production_preflight"]
+    environment:
+      APP_ENV: production
+    secrets: &production_credential_secrets
+      - postgres_password
+      - redis_password
+      - minio_root_password
+      - minio_runtime_password
+      - opensearch_admin_password
+      - opensearch_runtime_password
+      - grafana_admin_password
+      - keycloak_admin_password
+      - jwt_signing_key
+    restart: "no"
+
   api:
     image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
     build: !reset null
     pull_policy: always
+    environment: &production_backend_environment
+      APP_ENV: production
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:?Set ALLOWED_HOSTS to the public application hosts}
+      DATABASE_URL: !reset null
+      DATABASE_URL_FILE: /run/secrets/database_url
+      REDIS_URL: !reset null
+      REDIS_URL_FILE: /run/secrets/redis_url
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:?Set the HTTPS object storage endpoint}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?Inject the least-privileged object storage access key}
+      MINIO_SECRET_KEY: !reset null
+      MINIO_SECRET_KEY_FILE: /run/secrets/minio_runtime_password
+      MINIO_BUCKET: ${MINIO_BUCKET:?Set the production object storage bucket}
+      OPENSEARCH_ENDPOINT: ${OPENSEARCH_ENDPOINT:?Set the HTTPS OpenSearch endpoint}
+      OPENSEARCH_USERNAME: ${OPENSEARCH_USERNAME:?Inject the least-privileged OpenSearch user}
+      OPENSEARCH_PASSWORD_FILE: /run/secrets/opensearch_runtime_password
+      JWT_SECRET_KEY: !reset null
+      JWT_SECRET_KEY_FILE: /run/secrets/jwt_signing_key
+      JWT_ALGORITHM: ${JWT_ALGORITHM:?Set the approved JWT signing algorithm}
+      JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:?Set the production token lifetime}
+    secrets: &application_secrets
+      - database_url
+      - redis_url
+      - minio_runtime_password
+      - opensearch_runtime_password
+      - jwt_signing_key
+    depends_on:
+      production-preflight:
+        condition: service_completed_successfully
 
   celery:
     image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
     build: !reset null
     pull_policy: always
+    environment:
+      <<: *production_backend_environment
+      DATABASE_URL: !reset null
+      REDIS_URL: !reset null
+      MINIO_SECRET_KEY: !reset null
+      JWT_SECRET_KEY: !reset null
+    secrets: *application_secrets
+    depends_on:
+      production-preflight:
+        condition: service_completed_successfully
 
   frontend:
     image: ${DOCUVAULT_FRONTEND_REF:?Set DOCUVAULT_FRONTEND_REF to an immutable registry digest}
     build: !reset null
     pull_policy: always
+
+  grafana:
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?Inject the Grafana administrator user}
+      GF_SECURITY_ADMIN_PASSWORD: !reset null
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+    secrets:
+      - grafana_admin_password
+
+  keycloak:
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - export KEYCLOAK_ADMIN_PASSWORD="$$(cat /run/secrets/keycloak_admin_password)"; exec /opt/keycloak/bin/kc.sh start
+    command: !reset []
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN_USER:?Inject the identity-provider bootstrap user}
+      KEYCLOAK_ADMIN_PASSWORD: !reset null
+    secrets:
+      - keycloak_admin_password
+
+secrets:
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_FILE:?Set POSTGRES_PASSWORD_FILE to the database password file}
+  database_url:
+    file: ${DATABASE_URL_FILE:?Set DATABASE_URL_FILE to the TLS database DSN file}
+  redis_password:
+    file: ${REDIS_PASSWORD_FILE:?Set REDIS_PASSWORD_FILE to the secret-manager materialized file}
+  redis_tls_ca:
+    file: ${REDIS_TLS_CA_FILE:?Set REDIS_TLS_CA_FILE to the approved Redis CA certificate}
+  redis_tls_cert:
+    file: ${REDIS_TLS_CERT_FILE:?Set REDIS_TLS_CERT_FILE to the Redis server certificate}
+  redis_tls_key:
+    file: ${REDIS_TLS_KEY_FILE:?Set REDIS_TLS_KEY_FILE to the Redis private key}
+  opensearch_healthcheck:
+    file: ${OPENSEARCH_HEALTHCHECK_CONFIG_FILE:?Set OPENSEARCH_HEALTHCHECK_CONFIG_FILE to a curl config containing healthcheck credentials and CA settings}
+  redis_url:
+    file: ${REDIS_URL_FILE:?Set REDIS_URL_FILE to the TLS Redis DSN file}
+  minio_root_password:
+    file: ${MINIO_ROOT_PASSWORD_FILE:?Set MINIO_ROOT_PASSWORD_FILE to the MinIO bootstrap password file}
+  minio_runtime_password:
+    file: ${MINIO_SECRET_KEY_FILE:?Set MINIO_SECRET_KEY_FILE to the MinIO runtime password file}
+  opensearch_admin_password:
+    file: ${OPENSEARCH_ADMIN_PASSWORD_FILE:?Set OPENSEARCH_ADMIN_PASSWORD_FILE to the OpenSearch bootstrap password file}
+  opensearch_runtime_password:
+    file: ${OPENSEARCH_PASSWORD_FILE:?Set OPENSEARCH_PASSWORD_FILE to the OpenSearch runtime password file}
+  grafana_admin_password:
+    file: ${GRAFANA_ADMIN_PASSWORD_FILE:?Set GRAFANA_ADMIN_PASSWORD_FILE to the Grafana administrator password file}
+  keycloak_admin_password:
+    file: ${KEYCLOAK_ADMIN_PASSWORD_FILE:?Set KEYCLOAK_ADMIN_PASSWORD_FILE to the identity-provider bootstrap password file}
+  jwt_signing_key:
+    file: ${JWT_SECRET_KEY_FILE:?Set JWT_SECRET_KEY_FILE to the JWT signing key file}

@@ -116,7 +116,7 @@ jobs:
           mkdir -p artifacts
           python -m alembic heads | tee artifacts/alembic-heads.log
           test "$(grep -c ' (head)$' artifacts/alembic-heads.log)" -eq 1
-          grep -q '^024_add_business_rbac (head)$' artifacts/alembic-heads.log
+          grep -q '^025_remove_legacy_seed_admin (head)$' artifacts/alembic-heads.log
       - name: Retain migration evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -140,9 +140,27 @@ jobs:
             2>&1 | tee artifacts/compose-dev-config.log
           export DOCUVAULT_BACKEND_REF="ghcr.io/example/docuvault/backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           export DOCUVAULT_FRONTEND_REF="ghcr.io/example/docuvault/frontend@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          for secret in postgres database_url redis redis_tls_ca redis_tls_cert redis_tls_key redis_url minio_root minio_runtime opensearch_admin opensearch_runtime opensearch_healthcheck grafana keycloak jwt; do
+            printf 'ci-placeholder-%s' "$secret" > "artifacts/$secret.secret"
+          done
+          export POSTGRES_DB=vault POSTGRES_USER=vault_app MINIO_ROOT_USER=minio_bootstrap
+          export MINIO_ENDPOINT=https://objects.example MINIO_ACCESS_KEY=vault_runtime MINIO_BUCKET=vault
+          export OPENSEARCH_ENDPOINT=https://search.example:9200 OPENSEARCH_USERNAME=vault_runtime
+          export GRAFANA_ADMIN_USER=grafana_operator KEYCLOAK_ADMIN_USER=keycloak_operator
+          export ALLOWED_HOSTS=vault.example JWT_ALGORITHM=HS256 JWT_EXPIRATION_MINUTES=30
+          export POSTGRES_PASSWORD_FILE=artifacts/postgres.secret DATABASE_URL_FILE=artifacts/database_url.secret
+          export REDIS_PASSWORD_FILE=artifacts/redis.secret REDIS_TLS_CA_FILE=artifacts/redis_tls_ca.secret
+          export REDIS_TLS_CERT_FILE=artifacts/redis_tls_cert.secret REDIS_TLS_KEY_FILE=artifacts/redis_tls_key.secret
+          export REDIS_URL_FILE=artifacts/redis_url.secret MINIO_ROOT_PASSWORD_FILE=artifacts/minio_root.secret
+          export MINIO_SECRET_KEY_FILE=artifacts/minio_runtime.secret OPENSEARCH_ADMIN_PASSWORD_FILE=artifacts/opensearch_admin.secret
+          export OPENSEARCH_PASSWORD_FILE=artifacts/opensearch_runtime.secret OPENSEARCH_HEALTHCHECK_CONFIG_FILE=artifacts/opensearch_healthcheck.secret
+          export GRAFANA_ADMIN_PASSWORD_FILE=artifacts/grafana.secret KEYCLOAK_ADMIN_PASSWORD_FILE=artifacts/keycloak.secret
+          export JWT_SECRET_KEY_FILE=artifacts/jwt.secret
+          docker compose -f docker-compose.yml -f docker-compose.production.yml config --format json > artifacts/production-compose.json
           docker compose -f docker-compose.yml -f docker-compose.production.yml config --quiet \
             2>&1 | tee artifacts/compose-production-config.log
-          python -m unittest discover -s .github/scripts -p 'test_verify_promotion_refs.py'
+          python .github/scripts/verify_production_config.py artifacts/production-compose.json
+          python -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Retain Compose evidence
         if: always()
         uses: actions/upload-artifact@v4
