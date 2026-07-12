@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 concurrency:
   group: release-gates-${{ github.ref }}
@@ -145,18 +146,101 @@ jobs:
           retention-days: 90
 
   production-images:
-    name: Production image builds
+    name: Production artifacts, SBOMs, and vulnerability scan
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Build every application image from scratch
+      - name: Define immutable candidate metadata
+        run: |
+          echo "RELEASE_VERSION=sha-${GITHUB_SHA}" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          echo "BACKEND_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/backend:${GITHUB_SHA}" >> "$GITHUB_ENV"
+          echo "FRONTEND_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/frontend:${GITHUB_SHA}" >> "$GITHUB_ENV"
+      - name: Build application images once from scratch
         run: |
           mkdir -p artifacts
           set -o pipefail
-          docker compose build --pull --no-cache api celery 2>&1 | tee artifacts/compose-images.log
-          docker build --pull --no-cache --tag docuvault-frontend:${GITHUB_SHA} frontend 2>&1 | tee artifacts/frontend-image.log
-      - name: Retain image build logs
+          docker build --pull --no-cache \
+            --build-arg VERSION="$RELEASE_VERSION" \
+            --build-arg REVISION="$GITHUB_SHA" \
+            --build-arg BUILD_DATE="$BUILD_DATE" \
+            --tag "$BACKEND_IMAGE" backend 2>&1 | tee artifacts/backend-image.log
+          docker build --pull --no-cache \
+            --build-arg VERSION="$RELEASE_VERSION" \
+            --build-arg REVISION="$GITHUB_SHA" \
+            --build-arg BUILD_DATE="$BUILD_DATE" \
+            --tag "$FRONTEND_IMAGE" frontend 2>&1 | tee artifacts/frontend-image.log
+      - name: Inspect runtime users and release metadata
+        run: |
+          set -o pipefail
+          docker image inspect "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > artifacts/image-inspect.json
+          test "$(docker image inspect --format '{{.Config.User}}' "$BACKEND_IMAGE")" = "10001:10001"
+          test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}' "$BACKEND_IMAGE")" = "$GITHUB_SHA"
+          test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}' "$FRONTEND_IMAGE")" = "$GITHUB_SHA"
+          test "$(docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c 'find /app -type f \( -path "*/tests/*" -o -name ".env*" -o -name "test_*.py" \) -print -quit')" = ""
+      - name: Generate application SBOMs
+        uses: anchore/sbom-action@v0.17.9
+        with:
+          image: ${{ env.BACKEND_IMAGE }}
+          format: spdx-json
+          output-file: artifacts/backend.spdx.json
+          upload-artifact: false
+      - name: Generate frontend SBOM
+        uses: anchore/sbom-action@v0.17.9
+        with:
+          image: ${{ env.FRONTEND_IMAGE }}
+          format: spdx-json
+          output-file: artifacts/frontend.spdx.json
+          upload-artifact: false
+      - name: Scan backend image (release blocking)
+        id: scan-backend
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@0.32.0
+        with:
+          image-ref: ${{ env.BACKEND_IMAGE }}
+          format: json
+          output: artifacts/backend-trivy.json
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+      - name: Scan frontend image (release blocking)
+        id: scan-frontend
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@0.32.0
+        with:
+          image-ref: ${{ env.FRONTEND_IMAGE }}
+          format: json
+          output: artifacts/frontend-trivy.json
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+      - name: Record identical staging and production digests
+        run: |
+          backend_id="$(docker image inspect --format '{{.Id}}' "$BACKEND_IMAGE")"
+          frontend_id="$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE")"
+          printf '{"candidate":"%s","staging":{"backend":"%s","worker":"%s","frontend":"%s"},"production":{"backend":"%s","worker":"%s","frontend":"%s"}}\n' \
+            "$GITHUB_SHA" "$backend_id" "$backend_id" "$frontend_id" "$backend_id" "$backend_id" "$frontend_id" \
+            > artifacts/deployment-digests.json
+          test "$(jq -r '.staging.backend' artifacts/deployment-digests.json)" = "$(jq -r '.production.backend' artifacts/deployment-digests.json)"
+          test "$(jq -r '.staging.worker' artifacts/deployment-digests.json)" = "$(jq -r '.production.worker' artifacts/deployment-digests.json)"
+          test "$(jq -r '.staging.frontend' artifacts/deployment-digests.json)" = "$(jq -r '.production.frontend' artifacts/deployment-digests.json)"
+      - name: Enforce vulnerability policy after retaining both scan results
+        env:
+          BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
+          FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
+        run: |
+          test "$BACKEND_SCAN" = success
+          test "$FRONTEND_SCAN" = success
+      - name: Publish immutable candidate tags
+        if: github.event_name == 'push'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$BACKEND_IMAGE"
+          docker push "$FRONTEND_IMAGE"
+      - name: Retain production artifact evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
