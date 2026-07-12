@@ -6,8 +6,8 @@ from app.config import Settings
 
 PRODUCTION = {
     "APP_ENV": "production",
-    "DATABASE_URL": "postgresql+asyncpg://app_user:unique-db-password@db.internal:5432/docuvault?ssl=require",
-    "REDIS_URL": "rediss://app_user:unique-redis-password@redis.internal:6379/0",
+    "DATABASE_URL": "postgresql+asyncpg://app_user:unique-db-password@db.internal:5432/docuvault?ssl=verify-full",
+    "REDIS_URL": "rediss://app_user:unique-redis-password@redis.internal:6379/0?ssl_cert_reqs=required&ssl_check_hostname=true",
     "MINIO_ENDPOINT": "https://objects.internal",
     "MINIO_ACCESS_KEY": "docuvault-runtime",
     "MINIO_SECRET_KEY": "unique-object-password",
@@ -118,11 +118,24 @@ def test_production_rejects_unsafe_access_token_lifetime(minutes):
     [
         "postgresql+asyncpg://app:password@db.internal:5432/vault",
         "postgresql://app:password@db.internal:5432/vault?ssl=disable",
+        "postgresql+asyncpg://app:password@db.internal:5432/vault?ssl=require",
+        "postgresql+asyncpg://app:password@db.internal:5432/vault?ssl=verify-ca",
     ],
 )
 def test_production_requires_database_transport_encryption(url):
     with pytest.raises(ValidationError, match="DATABASE_URL"):
         settings(DATABASE_URL=url)
+
+
+@pytest.mark.parametrize("url", [
+    "rediss://app:password@redis.internal:6379/0",
+    "rediss://app:password@redis.internal:6379/0?ssl_cert_reqs=none",
+    "rediss://app:password@redis.internal:6379/0?ssl_cert_reqs=required",
+    "rediss://app:password@redis.internal:6379/0?ssl_cert_reqs=required&ssl_check_hostname=false",
+])
+def test_production_requires_redis_certificate_verification(url):
+    with pytest.raises(ValidationError, match="REDIS_URL"):
+        settings(REDIS_URL=url)
 
 
 @pytest.mark.parametrize("hosts", ["localhost", "127.0.0.1", "*.example.org", "vault.example.org,*"])

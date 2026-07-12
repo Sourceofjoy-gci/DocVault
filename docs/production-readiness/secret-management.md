@@ -6,18 +6,15 @@ Operations must generate each value with a cryptographically secure generator,
 store it in the organisation-approved secret manager, and inject it into the
 runtime environment immediately before `docker compose` renders the production
 overlay. Access is limited to the workload identity and designated operators.
-Redis credentials and TLS material are materialized as root-readable files and
-mounted as Compose secrets; Redis builds its protected runtime configuration in
-the container so the password never appears in image metadata or process
-arguments. The OpenSearch healthcheck uses a secret-manager-generated curl
-configuration file containing its monitoring credential and CA policy.
-The API and worker receive only `/run/secrets/...` paths for database and Redis
+Production does not start the repository's bundled data or administration
+services; that explicitly non-production profile has no production bootstrap
+secret contract. The API and worker receive only `/run/secrets/...` paths for database and Redis
 DSNs, MinIO/OpenSearch runtime credentials, and JWT signing material. A one-shot
 `production-preflight` container reads all credential classes, reports names
-only, and must succeed before either application service can start. PostgreSQL,
-MinIO, Grafana, Keycloak, and OpenSearch bootstrap credentials are likewise
-file-mounted or exported only inside their runtime wrapper; they are absent from
-the rendered container environment.
+only, and must succeed before either application service can start. External
+service certificates must chain to the backend image's system CA store; private
+CA bundles are unsupported until mounting and per-client configuration are
+implemented and reviewed.
 
 ## Required controls
 

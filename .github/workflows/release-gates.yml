@@ -143,11 +143,13 @@ jobs:
           for secret in postgres database_url redis redis_tls_ca redis_tls_cert redis_tls_key redis_url minio_root minio_runtime opensearch_admin opensearch_runtime opensearch_healthcheck grafana keycloak jwt; do
             printf 'ci-placeholder-%s' "$secret" > "artifacts/$secret.secret"
           done
+          printf '%s' 'postgresql+asyncpg://vault:ci-db-password@db.example:5432/vault?ssl=verify-full' > artifacts/database_url.secret
+          printf '%s' 'rediss://vault:ci-redis-password@redis.example:6379/0?ssl_cert_reqs=required&ssl_check_hostname=true' > artifacts/redis_url.secret
           export POSTGRES_DB=vault POSTGRES_USER=vault_app MINIO_ROOT_USER=minio_bootstrap
           export MINIO_ENDPOINT=https://objects.example MINIO_ACCESS_KEY=vault_runtime MINIO_BUCKET=vault
           export OPENSEARCH_ENDPOINT=https://search.example:9200 OPENSEARCH_USERNAME=vault_runtime
           export GRAFANA_ADMIN_USER=grafana_operator KEYCLOAK_ADMIN_USER=keycloak_operator
-          export ALLOWED_HOSTS=vault.example JWT_ALGORITHM=HS256 JWT_EXPIRATION_MINUTES=30
+          export ALLOWED_HOSTS=vault.example PUBLIC_HOST=vault.example ACME_EMAIL=ops@example.org JWT_ALGORITHM=HS256 JWT_EXPIRATION_MINUTES=30
           export POSTGRES_PASSWORD_FILE=artifacts/postgres.secret DATABASE_URL_FILE=artifacts/database_url.secret
           export REDIS_PASSWORD_FILE=artifacts/redis.secret REDIS_TLS_CA_FILE=artifacts/redis_tls_ca.secret
           export REDIS_TLS_CERT_FILE=artifacts/redis_tls_cert.secret REDIS_TLS_KEY_FILE=artifacts/redis_tls_key.secret
@@ -275,11 +277,13 @@ jobs:
           for secret in postgres database_url redis redis_tls_ca redis_tls_cert redis_tls_key redis_url minio_root minio_runtime opensearch_admin opensearch_runtime opensearch_healthcheck grafana keycloak jwt; do
             printf 'ci-placeholder-%s' "$secret" > "artifacts/$secret.secret"
           done
+          printf '%s' 'postgresql+asyncpg://vault:ci-db-password@db.example:5432/vault?ssl=verify-full' > artifacts/database_url.secret
+          printf '%s' 'rediss://vault:ci-redis-password@redis.example:6379/0?ssl_cert_reqs=required&ssl_check_hostname=true' > artifacts/redis_url.secret
           export POSTGRES_DB=vault POSTGRES_USER=vault_app MINIO_ROOT_USER=minio_bootstrap
           export MINIO_ENDPOINT=https://objects.example MINIO_ACCESS_KEY=vault_runtime MINIO_BUCKET=vault
           export OPENSEARCH_ENDPOINT=https://search.example:9200 OPENSEARCH_USERNAME=vault_runtime
           export GRAFANA_ADMIN_USER=grafana_operator KEYCLOAK_ADMIN_USER=keycloak_operator
-          export ALLOWED_HOSTS=vault.example JWT_ALGORITHM=HS256 JWT_EXPIRATION_MINUTES=30
+          export ALLOWED_HOSTS=vault.example PUBLIC_HOST=vault.example ACME_EMAIL=ops@example.org JWT_ALGORITHM=HS256 JWT_EXPIRATION_MINUTES=30
           export POSTGRES_PASSWORD_FILE=artifacts/postgres.secret DATABASE_URL_FILE=artifacts/database_url.secret
           export REDIS_PASSWORD_FILE=artifacts/redis.secret REDIS_TLS_CA_FILE=artifacts/redis_tls_ca.secret
           export REDIS_TLS_CERT_FILE=artifacts/redis_tls_cert.secret REDIS_TLS_KEY_FILE=artifacts/redis_tls_key.secret

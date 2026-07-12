@@ -94,11 +94,15 @@ class Settings(BaseSettings):
                 unsafe.append(name)
         if not self.REDIS_URL.startswith("rediss://"):
             unsafe.append("REDIS_URL")
+        redis_tls = parse_qs(urlparse(self.REDIS_URL).query).get("ssl_cert_reqs", [""])[0].lower()
+        if redis_tls not in {"required", "cert_required"}:
+            unsafe.append("REDIS_URL")
+        redis_hostname = parse_qs(urlparse(self.REDIS_URL).query).get("ssl_check_hostname", [""])[0].lower()
+        if redis_hostname not in {"true", "1", "yes"}:
+            unsafe.append("REDIS_URL")
         database = urlparse(self.DATABASE_URL)
         ssl_mode = parse_qs(database.query).get("ssl", [""])[0].lower()
-        if database.scheme not in {"postgresql", "postgresql+asyncpg"} or ssl_mode not in {
-            "require", "verify-ca", "verify-full"
-        }:
+        if database.scheme not in {"postgresql", "postgresql+asyncpg"} or ssl_mode != "verify-full":
             unsafe.append("DATABASE_URL")
         if not self.MINIO_ENDPOINT.startswith("https://"):
             unsafe.append("MINIO_ENDPOINT")

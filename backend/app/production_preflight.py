@@ -9,14 +9,10 @@ from pathlib import Path
 
 
 SECRET_FILES = {
-    "database": "/run/secrets/postgres_password",
-    "redis": "/run/secrets/redis_password",
-    "minio_root": "/run/secrets/minio_root_password",
+    "database": "/run/secrets/database_url",
+    "redis": "/run/secrets/redis_url",
     "minio_runtime": "/run/secrets/minio_runtime_password",
-    "opensearch_admin": "/run/secrets/opensearch_admin_password",
     "opensearch_runtime": "/run/secrets/opensearch_runtime_password",
-    "grafana_admin": "/run/secrets/grafana_admin_password",
-    "keycloak_admin": "/run/secrets/keycloak_admin_password",
     "jwt_signing": "/run/secrets/jwt_signing_key",
 }
 
