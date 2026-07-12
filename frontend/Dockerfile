@@ -8,7 +8,9 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM nginx:1.29.8-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+FROM nginx:1.31.2-alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa
+
+RUN apk add --no-cache c-ares=1.34.8-r0 libexpat=2.8.2-r0
 
 ARG VERSION=dev
 ARG REVISION=unknown

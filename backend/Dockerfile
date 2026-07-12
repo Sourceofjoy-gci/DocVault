@@ -1,4 +1,4 @@
-FROM python:3.11.15-slim@sha256:e031123e3d85762b141ad1cbc56452ba69c6e722ebf2f042cc0dc86c47c0d8b3
+FROM python:3.11.15-alpine@sha256:25976e9d34a0fab1f278cae931f34c8303d97bf0c0d7f85b6b4dcf641d7702a4
 
 ARG VERSION=dev
 ARG REVISION=unknown
@@ -20,6 +20,7 @@ ENV PYTHONPATH=/app \
 COPY requirements-runtime.lock .
 RUN python -m pip install --no-cache-dir --require-hashes \
     --requirement requirements-runtime.lock \
+    && python -m pip uninstall --yes ecdsa pip setuptools wheel \
     && addgroup --system --gid 10001 docuvault \
     && adduser --system --uid 10001 --ingroup docuvault --home /app docuvault
 
