@@ -59,15 +59,18 @@ Verified in the isolated worktree on 2026-07-12:
   on commit `d8fb7760149812aef92d2c9ea9a3726572b940d2`.
 - Remote results: backend, frontend, migration graph, Compose configuration,
   production image builds, and aggregate release gate all passed.
-- Branch protection confirmation: Blocked. GitHub returned HTTP 403 because
+- Branch protection confirmation: Accepted process exception. GitHub returned
+  HTTP 403 because
   branch protection is unavailable for this private repository on its current
-  plan. Resolution requires an account-plan upgrade or an approved change to
-  repository visibility; neither is authorized by this release work.
+  plan. The user authorized continuing on 2026-07-12. Until an account-plan
+  upgrade makes enforcement available, every release requires a linked,
+  successful `Release gate` run for the exact candidate commit and a manual
+  reviewer confirmation before deployment.
 
 ## Known launch blockers
 
-- CI is implemented and passes, but cannot yet be enforced as a mandatory
-  branch-protection check on the repository's current GitHub plan.
+- CI passes, but branch-protection enforcement is covered by a temporary,
+  explicitly accepted manual release-control exception.
 - Production artifacts and service images are not yet immutable or hardened.
 - Development credentials and insecure defaults remain in deployable configuration.
 - Backup and restore workers are placeholders and do not create restorable data.
