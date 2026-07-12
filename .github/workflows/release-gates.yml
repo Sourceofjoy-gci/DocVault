@@ -185,8 +185,8 @@ jobs:
           set -o pipefail
           docker image inspect "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > artifacts/image-inspect.json
           test "$(docker image inspect --format '{{.Config.User}}' "$BACKEND_IMAGE")" = "10001:10001"
-          test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}' "$BACKEND_IMAGE")" = "$GITHUB_SHA"
-          test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}' "$FRONTEND_IMAGE")" = "$GITHUB_SHA"
+          docker image inspect "$BACKEND_IMAGE" | jq -e '.[0].Config.Labels["org.opencontainers.image.revision"] == env.GITHUB_SHA'
+          docker image inspect "$FRONTEND_IMAGE" | jq -e '.[0].Config.Labels["org.opencontainers.image.revision"] == env.GITHUB_SHA'
           test "$(docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c 'find /app -type f \( -path "*/tests/*" -o -name ".env*" -o -name "test_*.py" \) -print -quit')" = ""
       - name: Generate application SBOMs
         uses: anchore/sbom-action@v0.17.9
