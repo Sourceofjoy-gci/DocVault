@@ -1,35 +1,41 @@
 import axios, { AxiosError, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import type { EstateReportFilters } from '../types';
+import { authTokenStore } from './authTokenStore';
 
 const API_URL = (import.meta as { env: { VITE_API_URL?: string } }).env.VITE_API_URL || '';
 
-const getStoredAccessToken = () => localStorage.getItem('access_token') || sessionStorage.getItem('access_token');
-
-const clearStoredTokens = () => {
-  localStorage.removeItem('access_token');
-  localStorage.removeItem('refresh_token');
-  sessionStorage.removeItem('access_token');
-  sessionStorage.removeItem('refresh_token');
-};
-
 export const api = axios.create({
   baseURL: API_URL,
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 });
 
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = getStoredAccessToken();
+  const token = authTokenStore.get();
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
+export function shouldRedirectOnUnauthorized(error: {
+  response?: { status?: number };
+  config?: { url?: string };
+}) {
+  const expectedUnauthorizedEndpoints = [
+    '/api/v1/auth/login',
+    '/api/v1/auth/refresh',
+    '/api/v1/auth/change-password',
+  ];
+  const isExpected = expectedUnauthorizedEndpoints.some((endpoint) => error.config?.url?.endsWith(endpoint));
+  return error.response?.status === 401 && !isExpected;
+}
+
 api.interceptors.response.use(
   (response: AxiosResponse) => response,
   (error: AxiosError) => {
-    if (error.response?.status === 401) {
-      clearStoredTokens();
+    if (shouldRedirectOnUnauthorized(error)) {
+      authTokenStore.clear();
       window.location.href = '/login';
     }
     return Promise.reject(error);
@@ -41,8 +47,12 @@ export const authApi = {
     api.post('/api/v1/auth/register', { email, password, display_name: displayName }),
   login: (email: string, password: string) =>
     api.post('/api/v1/auth/login', { email, password }),
-  refresh: (refreshToken: string) =>
-    api.post('/api/v1/auth/refresh', { refresh_token: refreshToken }),
+  refresh: () => api.post('/api/v1/auth/refresh'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    api.post('/api/v1/auth/change-password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
   logout: () => api.post('/api/v1/auth/logout'),
   me: () => api.get('/api/v1/auth/me'),
 };

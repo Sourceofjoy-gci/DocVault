@@ -15,7 +15,7 @@ async def get_auth_headers(client: AsyncClient, email: str, password: str = "pas
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": password},
+        json={"email": email, "password": password},
     )
     return {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
 

@@ -13,6 +13,7 @@ from app.db.session import async_session_maker
 from app.models import User
 import app.models as models
 from app.services import rbac
+from app.services.sessions import session_is_expired
 
 security = HTTPBearer()
 
@@ -59,6 +60,26 @@ async def get_current_user(
         uuid_id = UUID(user_id)
     except ValueError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token payload")
+    session_id = payload.get("sid")
+    if not session_id:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Access token is not bound to a session")
+    try:
+        uuid_session_id = UUID(session_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token session")
+    session_result = await db.execute(
+        select(models.RefreshSession).where(
+            models.RefreshSession.id == uuid_session_id,
+            models.RefreshSession.user_id == uuid_id,
+        )
+    )
+    refresh_session = session_result.scalar_one_or_none()
+    if (
+        refresh_session is None
+        or refresh_session.revoked_at is not None
+        or session_is_expired(refresh_session)
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session is no longer active")
     result = await db.execute(select(User).where(User.id == uuid_id))
     user = result.scalar_one_or_none()
     if not user:
@@ -71,6 +92,8 @@ async def get_current_user(
 async def get_current_active_user(user: User = Depends(get_current_user)) -> User:
     if not user.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Inactive user")
+    if getattr(user, "must_change_password", False):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Password change required")
     return user
 
 

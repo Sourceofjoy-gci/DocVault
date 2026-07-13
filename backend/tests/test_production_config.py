@@ -18,6 +18,10 @@ PRODUCTION = {
     "JWT_ALGORITHM": "HS256",
     "JWT_EXPIRATION_MINUTES": 30,
     "ALLOWED_HOSTS": "vault.example.org",
+    "PUBLIC_REGISTRATION_ENABLED": False,
+    "PUBLIC_REGISTRATION_ROLE": "viewer",
+    "ABUSE_LIMITS_ENABLED": True,
+    "TRUSTED_PROXY_CIDRS": "10.0.0.0/24,10.0.1.0/24",
 }
 
 
@@ -69,6 +73,12 @@ def test_production_configuration_accepts_explicit_secure_values():
     configured = settings()
     assert configured.APP_ENV == "production"
     assert configured.allowed_hosts == ["vault.example.org"]
+
+
+@pytest.mark.parametrize("cidrs", ["", "not-a-network", "10.0.0.0/24,", "0.0.0.0/0", "::/0"])
+def test_production_rejects_missing_or_invalid_trusted_proxy_networks(cidrs):
+    with pytest.raises(ValidationError, match="TRUSTED_PROXY_CIDRS"):
+        settings(TRUSTED_PROXY_CIDRS=cidrs)
 
 
 def test_development_defaults_are_available_only_in_development_mode():

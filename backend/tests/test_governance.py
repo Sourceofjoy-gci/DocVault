@@ -14,7 +14,7 @@ async def register_and_login(client: AsyncClient, email: str) -> dict:
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": "password123"},
+        json={"email": email, "password": "password123"},
     )
     return {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
 

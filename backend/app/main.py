@@ -8,6 +8,7 @@ from sqlalchemy import text
 from starlette.responses import Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.config import settings
+from app.services.abuse_limits import AbuseLimitMiddleware
 
 
 @asynccontextmanager
@@ -23,6 +24,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+app.add_middleware(
+    AbuseLimitMiddleware,
+    enabled=settings.ABUSE_LIMITS_ENABLED,
+    trusted_proxy_cidrs=settings.TRUSTED_PROXY_CIDRS,
+)
 
 from app.api.v1 import router as api_v1_router
 

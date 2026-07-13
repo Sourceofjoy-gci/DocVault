@@ -55,8 +55,8 @@ export default function LoginCard({ cardRef }: LoginCardProps) {
 
     setIsSubmitting(true);
     try {
-      await login(email.trim(), password, rememberMe);
-      navigate('/files', { replace: true });
+      const result = await login(email.trim(), password, rememberMe);
+      navigate(result.passwordChangeRequired ? '/change-password' : '/files', { replace: true });
     } catch {
       setAuthError('Invalid email or password. Please check your credentials and try again.');
     } finally {

@@ -1,10 +1,9 @@
-import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
 import { TooltipProvider } from './components/ui/tooltip';
-import Layout from './components/Layout';
+import { PasswordChangeRoute, ProtectedRoute } from './components/AuthRouteGuards';
 import HomePage from './pages/HomePage';
 import Files from './pages/Files';
 import Search from './pages/Search';
@@ -35,12 +34,6 @@ import UploadRequest from './pages/UploadRequest';
 
 const queryClient = new QueryClient();
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuth();
-  if (isLoading) return <div>Loading...</div>;
-  return isAuthenticated ? <Layout>{children}</Layout> : <Navigate to="/login" />;
-}
-
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -50,6 +43,7 @@ export default function App() {
             <Routes>
               <Route path="/login" element={<HomePage />} />
               <Route path="/register" element={<Navigate to="/login" replace />} />
+              <Route path="/change-password" element={<PasswordChangeRoute />} />
               <Route path="/upload-request/:token" element={<UploadRequest />} />
               <Route path="/files" element={<ProtectedRoute><Files /></ProtectedRoute>} />
               <Route path="/files/:folderId" element={<ProtectedRoute><Files /></ProtectedRoute>} />

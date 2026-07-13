@@ -717,7 +717,9 @@ export interface AuditListResponse {
 
 export interface AuthTokens {
   access_token: string;
-  refresh_token: string;
+  token_type: string;
+  password_change_required?: boolean;
+  account_email?: string | null;
 }
 
 export interface PaginatedResponse<T> {

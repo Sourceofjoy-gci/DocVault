@@ -26,7 +26,7 @@ async def register_and_login(
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": password},
+        json={"email": email, "password": password},
     )
     token = login_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}

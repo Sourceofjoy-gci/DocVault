@@ -53,7 +53,7 @@ async def register_and_login(client: AsyncClient, email: str) -> dict:
     )
     response = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": "password123"},
+        json={"email": email, "password": "password123"},
     )
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
@@ -70,7 +70,7 @@ async def make_admin(client: AsyncClient, db_session, email: str) -> dict:
     db_session.expire_all()
     response = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": "password123"},
+        json={"email": email, "password": "password123"},
     )
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 

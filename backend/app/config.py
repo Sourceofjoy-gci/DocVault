@@ -4,6 +4,7 @@ Development conveniences are defaults; production values are deliberately
 validated as one unit so an unsafe process exits before the ASGI server starts.
 """
 
+from ipaddress import ip_network
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from urllib.parse import parse_qs, unquote, urlparse
@@ -37,6 +38,11 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY_FILE: str = ""
     JWT_ALGORITHM: str = ""
     JWT_EXPIRATION_MINUTES: int = 1440
+    REFRESH_TOKEN_DAYS: int = 7
+    PUBLIC_REGISTRATION_ENABLED: bool = True
+    PUBLIC_REGISTRATION_ROLE: str = "editor"
+    ABUSE_LIMITS_ENABLED: bool = False
+    TRUSTED_PROXY_CIDRS: str = ""
 
     API_V1_PREFIX: str = "/api/v1"
 
@@ -121,6 +127,22 @@ class Settings(BaseSettings):
             unsafe.append("JWT_ALGORITHM")
         if not 5 <= self.JWT_EXPIRATION_MINUTES <= 60:
             unsafe.append("JWT_EXPIRATION_MINUTES")
+        if self.PUBLIC_REGISTRATION_ENABLED:
+            unsafe.append("PUBLIC_REGISTRATION_ENABLED")
+        if self.PUBLIC_REGISTRATION_ROLE != "viewer":
+            unsafe.append("PUBLIC_REGISTRATION_ROLE")
+        if not self.ABUSE_LIMITS_ENABLED:
+            unsafe.append("ABUSE_LIMITS_ENABLED")
+        if not self.TRUSTED_PROXY_CIDRS.strip():
+            unsafe.append("TRUSTED_PROXY_CIDRS")
+        else:
+            try:
+                for cidr in self.TRUSTED_PROXY_CIDRS.split(","):
+                    network = ip_network(cidr.strip(), strict=False)
+                    if network.prefixlen == 0:
+                        raise ValueError("catch-all proxy networks are forbidden")
+            except ValueError:
+                unsafe.append("TRUSTED_PROXY_CIDRS")
         if len(self.JWT_SECRET_KEY) < 32:
             unsafe.append("JWT_SECRET_KEY")
 

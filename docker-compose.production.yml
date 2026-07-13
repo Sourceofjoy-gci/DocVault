@@ -69,6 +69,10 @@ services:
       JWT_SECRET_KEY_FILE: /run/secrets/jwt_signing_key
       JWT_ALGORITHM: ${JWT_ALGORITHM:?Set the approved JWT signing algorithm}
       JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:?Set the production token lifetime}
+      PUBLIC_REGISTRATION_ENABLED: "false"
+      PUBLIC_REGISTRATION_ROLE: viewer
+      ABUSE_LIMITS_ENABLED: "true"
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:?Set trusted proxy network CIDRs for client address derivation}
     secrets: &application_secrets
       - database_url
       - redis_url

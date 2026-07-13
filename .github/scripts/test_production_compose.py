@@ -69,6 +69,7 @@ class ProductionComposeTests(unittest.TestCase):
     def test_application_has_explicit_egress_and_trusted_proxy_settings(self):
         self.assertGreaterEqual(PRODUCTION.count("networks: [application, egress]"), 2)
         self.assertIn("--entrypoints.websecure.forwardedHeaders.insecure=false", PRODUCTION)
+        self.assertIn("TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:?", PRODUCTION)
 
 
 if __name__ == "__main__":

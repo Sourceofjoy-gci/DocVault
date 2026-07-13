@@ -16,6 +16,71 @@ body,
   margin: 0;
 }
 
+.dv-password-change-page {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: linear-gradient(145deg, #071d3d, #0b3268);
+}
+
+.dv-password-change-card {
+  width: min(100%, 460px);
+  padding: 32px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgba(0, 8, 24, 0.3);
+  color: #17233a;
+}
+
+.dv-password-change-card > .dv-login-logo {
+  display: block;
+  width: 126px;
+  height: 84px;
+  margin: 0 auto 16px;
+  object-fit: contain;
+}
+
+.dv-password-change-card h1 {
+  margin: 0;
+  text-align: center;
+  font-size: 28px;
+}
+
+.dv-password-change-card > p {
+  margin: 10px 0 24px;
+  color: #52617a;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.dv-password-change-card form,
+.dv-password-change-card label {
+  display: grid;
+  gap: 8px;
+}
+
+.dv-password-change-card form {
+  gap: 18px;
+}
+
+.dv-password-change-card label span {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.dv-password-change-card input {
+  min-height: 48px;
+  padding: 0 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+}
+
+.dv-password-change-card input:focus {
+  border-color: #287ff4;
+  outline: 3px solid rgba(18, 104, 243, 0.12);
+}
+
 button,
 input,
 select,

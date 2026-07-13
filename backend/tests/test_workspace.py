@@ -12,7 +12,7 @@ async def get_auth_headers(client: AsyncClient, email: str = "workspace@test.com
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": password},
+        json={"email": email, "password": password},
     )
     token = login_resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -162,7 +162,7 @@ async def test_delete_workspace_soft_delete(client: AsyncClient):
     # Get token and update role to admin
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": "delws@test.com", "password": "password123"},
+        json={"email": "delws@test.com", "password": "password123"},
     )
     token = login_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}

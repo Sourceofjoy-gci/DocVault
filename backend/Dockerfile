@@ -27,6 +27,7 @@ RUN python -m pip install --no-cache-dir --require-hashes \
 COPY --chown=docuvault:docuvault alembic.ini ./
 COPY --chown=docuvault:docuvault alembic ./alembic
 COPY --chown=docuvault:docuvault app ./app
+RUN python -m app.scripts.bootstrap_admin --help > /dev/null
 
 USER 10001:10001
 

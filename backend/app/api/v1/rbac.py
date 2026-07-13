@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import app.models as models
 from app.api.deps import get_current_active_user, get_db
 from app.services import rbac
+from app.services.sessions import revoke_user_sessions
 
 router = APIRouter(prefix="/rbac", tags=["rbac"])
 
@@ -192,6 +193,7 @@ async def remove_user_role(
     """Remove a business role from a user."""
     await rbac.require_permission(db, user, "roles.assign")
     role_name = await rbac.remove_role_from_user(db, target_user_id=user_id, role_slug=role_slug)
+    await revoke_user_sessions(db, user_id)
     await rbac.audit_event(
         db,
         user,

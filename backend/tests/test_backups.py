@@ -19,7 +19,7 @@ async def auth_headers(client: AsyncClient, db_session, email: str, role: str = 
     db_session.expire_all()
     login = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": "password123"},
+        json={"email": email, "password": "password123"},
     )
     return {"Authorization": f"Bearer {login.json()['access_token']}"}
 

@@ -40,6 +40,7 @@ from app.models.sync_event import SyncEvent
 from app.models.backup_job import BackupJob
 from app.models.estate_file import EstateFile
 from app.models.rbac import Role, Permission, RolePermission, UserRole, UserAccessScope
+from app.models.refresh_session import RefreshSession
 
 __all__ = [
     "Base",
@@ -82,4 +83,5 @@ __all__ = [
     "RolePermission",
     "UserRole",
     "UserAccessScope",
+    "RefreshSession",
 ]

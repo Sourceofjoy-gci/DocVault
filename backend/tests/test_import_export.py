@@ -19,7 +19,7 @@ async def admin_headers(client: AsyncClient, db_session) -> dict:
     db_session.expire_all()
     login = await client.post(
         "/api/v1/auth/login",
-        params={"email": "import-export-admin@test.com", "password": "password123"},
+        json={"email": "import-export-admin@test.com", "password": "password123"},
     )
     return {"Authorization": f"Bearer {login.json()['access_token']}"}
 

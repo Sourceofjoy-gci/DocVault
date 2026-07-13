@@ -11,6 +11,7 @@ from app.api.deps import get_db, get_current_active_user
 from app.core import hash_password
 from app.models import User
 from app.services import rbac
+from app.services.sessions import revoke_user_sessions
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -337,6 +338,8 @@ async def update_user(
         target.display_name = data.display_name
     if data.is_active is not None:
         target.is_active = data.is_active
+        if previous["is_active"] and not target.is_active:
+            await revoke_user_sessions(db, target.id)
     await rbac.audit_event(
         db,
         user,
@@ -377,6 +380,7 @@ async def reset_user_password(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
 
     target.password_hash = hash_password(data.new_password)
+    await revoke_user_sessions(db, target.id)
     await rbac.audit_event(
         db,
         user,
@@ -441,5 +445,6 @@ async def delete_user(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
 
     target.is_active = False
+    await revoke_user_sessions(db, target.id)
     await rbac.audit_event(db, user, "user.deactivated", "user", target.id, {"email": target.email})
     await db.commit()

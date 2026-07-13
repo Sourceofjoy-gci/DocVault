@@ -10,7 +10,7 @@ os.environ["OPENSEARCH_SEARCH_ENABLED"] = "false"
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
-from sqlalchemy import Column, ForeignKey, JSON, Table, UniqueConstraint, delete
+from sqlalchemy import Column, DateTime, ForeignKey, JSON, Table, UniqueConstraint, delete
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import DeclarativeBase, mapped_column, Mapped, relationship
 from sqlalchemy.pool import StaticPool
@@ -34,6 +34,7 @@ class User(Base):
     display_name: Mapped[str] = mapped_column()
     role: Mapped[str] = mapped_column(default="editor")
     is_active: Mapped[bool] = mapped_column(default=True)
+    must_change_password: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime.datetime] = mapped_column(default=datetime.datetime.utcnow)
     updated_at: Mapped[datetime.datetime] = mapped_column(
         default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow
@@ -523,6 +524,19 @@ class UserAccessScope(Base):
     assigned_file_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
 
 
+class RefreshSession(Base):
+    __tablename__ = "refresh_sessions"
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    token_hash: Mapped[str] = mapped_column(unique=True)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=datetime.datetime.utcnow)
+    last_used_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    reuse_detected_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AuditEntry(Base):
     __tablename__ = "audit_entries"
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -540,6 +554,8 @@ class AuditEntry(Base):
 import app.models
 app.models.User = User
 app.models.__dict__["User"] = User
+app.models.RefreshSession = RefreshSession
+app.models.__dict__["RefreshSession"] = RefreshSession
 app.models.Workspace = Workspace
 app.models.__dict__["Workspace"] = Workspace
 app.models.Folder = Folder
@@ -598,6 +614,17 @@ app.models.LegalHold = LegalHold
 app.models.__dict__["LegalHold"] = LegalHold
 app.models.Group = Group
 app.models.__dict__["Group"] = Group
+
+import app.api.v1.auth as auth_api
+auth_api.User = User
+auth_api.__dict__["User"] = User
+auth_api.RefreshSession = RefreshSession
+auth_api.__dict__["RefreshSession"] = RefreshSession
+auth_api.AuditEntry = AuditEntry
+auth_api.__dict__["AuditEntry"] = AuditEntry
+import app.api.deps as deps_api
+deps_api.User = User
+deps_api.__dict__["User"] = User
 app.models.GroupMember = GroupMember
 app.models.__dict__["GroupMember"] = GroupMember
 app.models.WorkspaceMember = WorkspaceMember
@@ -760,6 +787,7 @@ async def client(db_session):
     # Clear all tables to prevent cross-test pollution
     from sqlalchemy import delete as sqla_delete
     await db_session.execute(sqla_delete(UserAccessScope))
+    await db_session.execute(sqla_delete(RefreshSession))
     await db_session.execute(sqla_delete(UserRole))
     await db_session.execute(sqla_delete(RolePermission))
     await db_session.execute(sqla_delete(Permission))
