@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decode_access_token
+from app.core.api_token_scopes import required_scope_for_request
 from app.db.session import async_session_maker
 from app.models import User
 import app.models as models
@@ -52,6 +53,14 @@ async def get_current_user(
         request.state.auth_method = "api_token"
         request.state.api_token_scopes = list(api_token.scopes or [])
         request.state.api_token_id = str(api_token.id)
+        request.state.api_token_expires_at = api_token.expires_at
+        required_scope = required_scope_for_request(request.method, request.url.path)
+        scopes = set(request.state.api_token_scopes)
+        if required_scope and "*" not in scopes and required_scope not in scopes:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                f"API token requires scope {required_scope}",
+            )
         return user
     user_id = payload.get("sub")
     if not user_id:
@@ -110,3 +119,18 @@ def require_role(role: str):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
         return user
     return checker
+
+
+async def is_records_administrator(db: AsyncSession, user: User) -> bool:
+    roles = await rbac.effective_role_slugs(db, user)
+    return bool(roles & rbac.ALL_RECORD_ROLES)
+
+
+async def require_records_administrator(
+    user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Require a business data-governance role, never a technical admin role."""
+    if await is_records_administrator(db, user):
+        return user
+    raise HTTPException(status.HTTP_403_FORBIDDEN, "Records administration role required")

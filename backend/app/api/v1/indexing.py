@@ -1,19 +1,23 @@
 """Indexing and OCR job endpoints."""
 
 import uuid
+import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_active_user
+from app.config import settings
 from app.models import FileRecord, FileVersion, IndexingJob, User
 from app.services.permissions import can_access, require_permission
 from app.tasks.files import task_ocr_file
 
 router = APIRouter(prefix="/indexing", tags=["indexing"])
+logger = logging.getLogger(__name__)
 
 
 class IndexingJobResponse(BaseModel):
@@ -73,6 +77,24 @@ async def create_ocr_job(
     await require_permission(db, user, "file", file_id, "viewer")
     if not file_record.current_version_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No current version")
+    version_result = await db.execute(
+        select(FileVersion).where(FileVersion.id == file_record.current_version_id)
+    )
+    version = version_result.scalar_one_or_none()
+    if not version:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No current version")
+    if settings.MALWARE_SCAN_REQUIRED and version.virus_scan_status != "clean":
+        raise HTTPException(423, "File has not passed malware scanning")
+
+    active_result = await db.execute(
+        select(IndexingJob).where(
+            IndexingJob.file_version_id == file_record.current_version_id,
+            IndexingJob.job_type == "ocr",
+            IndexingJob.status.in_(("queued", "running")),
+        )
+    )
+    if active_result.scalar_one_or_none():
+        raise HTTPException(status.HTTP_409_CONFLICT, "OCR is already queued for this version")
 
     job = IndexingJob(
         file_id=file_record.id,
@@ -82,12 +104,16 @@ async def create_ocr_job(
         created_by_id=user.id,
     )
     db.add(job)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "OCR is already queued for this version") from exc
     await db.refresh(job)
     try:
         task_ocr_file.delay(str(job.id))
     except Exception:
-        pass
+        logger.exception("Failed to queue OCR job_id=%s; scheduled reconciliation will retry", job.id)
     return job_response(job)
 
 
@@ -115,16 +141,8 @@ async def update_indexing_job(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_active_user),
 ):
-    result = await db.execute(select(IndexingJob).where(IndexingJob.id == job_id))
-    job = result.scalar_one_or_none()
-    if not job:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Indexing job not found")
-    await require_permission(db, user, "file", job.file_id, "editor")
-    job.status = data.status
-    job.error_message = data.error_message
-    job.extracted_text = data.extracted_text
-    if data.status in {"completed", "failed"}:
-        job.completed_at = datetime.utcnow()
-    await db.commit()
-    await db.refresh(job)
-    return job_response(job)
+    raise HTTPException(
+        status.HTTP_405_METHOD_NOT_ALLOWED,
+        "Indexing job state is worker-managed",
+        headers={"Allow": "GET"},
+    )

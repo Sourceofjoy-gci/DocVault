@@ -81,7 +81,9 @@ Verified in the isolated worktree on 2026-07-12:
   still required before deployment approval.
 - Backup and restore workers are placeholders and do not create restorable data.
 - Readiness, application metrics, dashboards, and alerts are incomplete.
-- Security findings and dependency audit results have not been dispositioned.
+- The repository security findings are code-dispositioned in
+  `docs/production-readiness/security-assurance.md`; exact-commit CI security
+  evidence and the staging EICAR workflow remain required before deployment.
 - Staging, recovery, rollback, performance, UAT, and production rehearsals remain outstanding.
 
 ## Target environment and change window

@@ -20,7 +20,7 @@ def _networks(service: dict) -> set[str]:
 
 def verify(model: dict) -> None:
     services = model["services"]
-    for required in ("traefik", "frontend", "api", "celery", "production-preflight"):
+    for required in ("traefik", "docker-socket-proxy", "frontend", "api", "celery", "celery-beat", "production-preflight", "clamav"):
         if required not in services:
             raise ValueError(f"required production service missing: {required}")
     allowed_published = {"traefik": {80, 443}}
@@ -39,6 +39,25 @@ def verify(model: dict) -> None:
     for control in ("redirections.entryPoint.to=websecure", "forwardedHeaders.insecure=false", "http.tls.options=modern@file", "certificatesresolvers.letsencrypt"):
         if control not in command:
             raise ValueError(f"traefik ingress control missing: {control}")
+    if "providers.docker.endpoint=tcp://docker-socket-proxy:2375" not in command:
+        raise ValueError("traefik must use the restricted Docker socket proxy")
+    ingress_volumes = "\n".join(str(volume) for volume in (ingress.get("volumes") or []))
+    if "docker.sock" in ingress_volumes:
+        raise ValueError("traefik must not mount the Docker socket directly")
+    proxy = services["docker-socket-proxy"]
+    proxy_volumes = proxy.get("volumes") or []
+    has_read_only_socket = any(
+        volume == "/var/run/docker.sock:/var/run/docker.sock:ro"
+        or (
+            isinstance(volume, dict)
+            and volume.get("source") == "/var/run/docker.sock"
+            and volume.get("target") == "/var/run/docker.sock"
+            and volume.get("read_only") is True
+        )
+        for volume in proxy_volumes
+    )
+    if not has_read_only_socket:
+        raise ValueError("Docker socket proxy requires a read-only daemon socket")
     labels = services["frontend"].get("labels") or {}
     label_text = "\n".join(f"{k}={v}" for k, v in labels.items()) if isinstance(labels, dict) else "\n".join(labels)
     for control in ("entrypoints=websecure", "tls=true", "tls.certresolver=letsencrypt"):
@@ -49,7 +68,7 @@ def verify(model: dict) -> None:
         exposed = sorted(FORBIDDEN_ENV.intersection(environment))
         if exposed:
             raise ValueError(f"{service_name} exposes secret environment keys: {', '.join(exposed)}")
-    for service_name in ("api", "celery"):
+    for service_name in ("api", "celery", "celery-beat"):
         service = services[service_name]
         depends = service.get("depends_on") or {}
         if (depends.get("production-preflight") or {}).get("condition") != "service_completed_successfully":
@@ -65,7 +84,7 @@ def verify(model: dict) -> None:
     for service_name in ("api", "frontend"):
         if not services[service_name].get("healthcheck"):
             raise ValueError(f"{service_name} requires a production healthcheck")
-    for service_name in ("api", "celery", "frontend", "production-preflight", "traefik"):
+    for service_name in ("api", "celery", "celery-beat", "frontend", "production-preflight", "traefik", "docker-socket-proxy", "clamav"):
         service = services[service_name]
         if service_name != "production-preflight" and service.get("restart") != "unless-stopped":
             raise ValueError(f"{service_name} requires restart policy")
@@ -78,6 +97,8 @@ def verify(model: dict) -> None:
     for name in ("data", "observability"):
         if name in networks and not networks[name].get("internal"):
             raise ValueError(f"{name} network must be internal")
+    if not networks.get("docker-control", {}).get("internal"):
+        raise ValueError("docker-control network must be internal")
     if networks.get("egress", {}).get("internal"):
         raise ValueError("egress network must permit outbound connectivity")
 

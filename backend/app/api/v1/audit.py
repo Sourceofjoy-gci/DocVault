@@ -197,6 +197,8 @@ async def export_audit_csv(
     entries = list(result.scalars().all())
     users_by_id, resource_labels = await _audit_context(db, entries)
 
+    from app.services.csv_security import safe_csv_cell
+
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
@@ -217,7 +219,7 @@ async def export_audit_csv(
     for entry in entries:
         response = _entry_response(entry, users_by_id, resource_labels)
         writer.writerow(
-            [
+            [safe_csv_cell(value) for value in [
                 response.id,
                 response.user_id or "",
                 response.user_display_name or "",
@@ -231,7 +233,7 @@ async def export_audit_csv(
                 response.user_agent or "",
                 response.created_at,
                 response.metadata or {},
-            ]
+            ]]
         )
 
     return Response(

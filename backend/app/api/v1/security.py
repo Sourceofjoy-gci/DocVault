@@ -8,8 +8,9 @@ from pydantic import BaseModel
 from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_role
+from app.api.deps import get_db, require_records_administrator
 import app.models as models
+from app.services.governance import has_active_legal_hold
 
 router = APIRouter(prefix="/security", tags=["security"])
 
@@ -38,12 +39,15 @@ def _response(version, file_record, reason: str | None = None) -> QuarantineItem
     )
 
 
-async def _get_version_and_file(db: AsyncSession, version_id: uuid.UUID):
-    result = await db.execute(
+async def _get_version_and_file(db: AsyncSession, version_id: uuid.UUID, *, for_update: bool = False):
+    query = (
         select(models.FileVersion, models.FileRecord)
         .join(models.FileRecord, models.FileRecord.id == models.FileVersion.file_id)
         .where(models.FileVersion.id == version_id)
     )
+    if for_update:
+        query = query.with_for_update()
+    result = await db.execute(query)
     row = result.one_or_none()
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File version not found")
@@ -53,13 +57,13 @@ async def _get_version_and_file(db: AsyncSession, version_id: uuid.UUID):
 @router.get("/quarantine", response_model=list[QuarantineItemResponse])
 async def list_quarantine(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     """List quarantined file versions for administrators."""
     result = await db.execute(
         select(models.FileVersion, models.FileRecord)
         .join(models.FileRecord, models.FileRecord.id == models.FileVersion.file_id)
-        .where(models.FileVersion.virus_scan_status.in_(("quarantined", "infected")))
+        .where(models.FileVersion.virus_scan_status.in_(("quarantined", "infected", "scan_error")))
         .order_by(models.FileVersion.virus_scan_at.desc().nullslast())
     )
     return [_response(version, file_record) for version, file_record in result.all()]
@@ -70,10 +74,15 @@ async def quarantine_version(
     version_id: uuid.UUID,
     data: QuarantineRequest,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     """Mark a file version as quarantined."""
-    version, file_record = await _get_version_and_file(db, version_id)
+    version, file_record = await _get_version_and_file(db, version_id, for_update=True)
+    if version.virus_scan_status in {"infected", "scan_error"}:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Scanner verdicts cannot be overwritten by manual quarantine",
+        )
     version.virus_scan_status = "quarantined"
     version.virus_scan_at = datetime.datetime.utcnow()
     file_record.lifecycle_state = "quarantined"
@@ -96,14 +105,31 @@ async def quarantine_version(
 async def release_version(
     version_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     """Release a quarantined file version after administrator review."""
-    version, file_record = await _get_version_and_file(db, version_id)
+    version, file_record = await _get_version_and_file(db, version_id, for_update=True)
+    if version.virus_scan_status != "quarantined":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Only manually quarantined files can be released",
+        )
     version.virus_scan_status = "clean"
     version.virus_scan_at = datetime.datetime.utcnow()
     if file_record.lifecycle_state == "quarantined":
-        file_record.lifecycle_state = "active"
+        blocking_result = await db.execute(
+            select(models.FileVersion.id)
+            .where(
+                models.FileVersion.file_id == file_record.id,
+                models.FileVersion.id != version.id,
+                models.FileVersion.virus_scan_status.in_(
+                    ("infected", "quarantined", "scan_error", "scanning")
+                ),
+            )
+            .limit(1)
+        )
+        if blocking_result.scalar_one_or_none() is None:
+            file_record.lifecycle_state = "active"
     db.add(
         models.AuditEntry(
             user_id=user.id,
@@ -123,12 +149,14 @@ async def release_version(
 async def delete_quarantined_version(
     version_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     """Permanently delete a quarantined file and its versions."""
-    version, file_record = await _get_version_and_file(db, version_id)
+    version, file_record = await _get_version_and_file(db, version_id, for_update=True)
     if version.virus_scan_status not in {"quarantined", "infected"}:
         raise HTTPException(status.HTTP_409_CONFLICT, "Only quarantined files can be deleted here")
+    if await has_active_legal_hold(db, file_record.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "File is protected by an active legal hold")
 
     file_record.current_version_id = None
     await db.flush()

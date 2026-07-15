@@ -145,3 +145,70 @@ async def test_version_retention_prunes_old_versions(client: AsyncClient, mock_m
     versions = (await client.get(f"/api/v1/files/{file_id}/versions", headers=headers)).json()
     assert [version["version_number"] for version in versions] == [3, 4]
     assert versions[-1]["is_current"] is True
+
+
+@pytest.mark.asyncio
+async def test_active_legal_hold_blocks_lifecycle_disposal(client: AsyncClient, mock_minio):
+    headers = await get_auth_headers(client, "lifecycle-held-disposal@test.com")
+    ws_id = await create_workspace(client, headers)
+    folder_id = await create_folder(client, headers, ws_id)
+    file_id = await upload_file(client, headers, folder_id)
+    archived = await client.patch(
+        f"/api/v1/lifecycle/files/{file_id}/state",
+        json={"state": "archived"},
+        headers=headers,
+    )
+    assert archived.status_code == 200
+    hold = await client.post(
+        "/api/v1/governance/legal-holds",
+        json={"file_id": file_id, "reason": "Preserve for litigation"},
+        headers=headers,
+    )
+    assert hold.status_code == 201
+
+    response = await client.patch(
+        f"/api/v1/lifecycle/files/{file_id}/state",
+        json={"state": "disposed"},
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+    lifecycle = await client.get(f"/api/v1/lifecycle/files/{file_id}", headers=headers)
+    assert lifecycle.status_code == 200
+    assert lifecycle.json()["lifecycle_state"] == "archived"
+
+
+@pytest.mark.asyncio
+async def test_active_legal_hold_blocks_version_pruning(client: AsyncClient, mock_minio):
+    headers = await get_auth_headers(client, "lifecycle-held-pruning@test.com")
+    ws_id = await create_workspace(client, headers)
+    folder_id = await create_folder(client, headers, ws_id)
+    file_id = await upload_file(client, headers, folder_id)
+    for version in range(2, 4):
+        created = await client.post(
+            f"/api/v1/files/{file_id}/versions",
+            files={"file": ("life.txt", io.BytesIO(f"v{version}".encode()), "text/plain")},
+            data={"change_note": f"v{version}"},
+            headers=headers,
+        )
+        assert created.status_code == 201
+    policy = await client.patch(
+        f"/api/v1/lifecycle/files/{file_id}/retention",
+        json={"version_retention_count": 1},
+        headers=headers,
+    )
+    assert policy.status_code == 200
+    hold = await client.post(
+        "/api/v1/governance/legal-holds",
+        json={"file_id": file_id, "reason": "Preserve every version"},
+        headers=headers,
+    )
+    assert hold.status_code == 201
+
+    response = await client.post(
+        f"/api/v1/lifecycle/files/{file_id}/prune-versions", headers=headers
+    )
+
+    assert response.status_code == 409
+    versions = await client.get(f"/api/v1/files/{file_id}/versions", headers=headers)
+    assert len(versions.json()) == 3

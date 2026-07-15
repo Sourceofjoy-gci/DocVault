@@ -8,7 +8,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.models import AuditEntry, ResourcePermission, RetentionCategory, SavedSearch, User
+from app.models import AuditEntry, EstateFile, ResourcePermission, RetentionCategory, SavedSearch, User
+from app.services import rbac
 
 
 class MockMinIOClient:
@@ -56,6 +57,10 @@ async def register_user(client: AsyncClient, email: str, db_session, role: str =
     user = result.scalar_one()
     user.role = role
     user_id = str(user.id)
+    if role == "admin":
+        await rbac.assign_role_to_user(
+            db_session, target_user_id=user.id, role_slug="master", assigned_by=user.id
+        )
     await db_session.commit()
     db_session.expire_all()
     login = await client.post(
@@ -277,6 +282,8 @@ async def create_estate_report_record(
     *,
     capture_headers: dict,
     reviewer_headers: dict,
+    db_session,
+    reviewer_id: str,
     payload: dict,
 ) -> dict:
     """Seed report fixtures through the same estate workflow users exercise."""
@@ -290,6 +297,11 @@ async def create_estate_report_record(
     )
     assert created.status_code == 201, created.text
     estate_file_id = created.json()["id"]
+    estate_result = await db_session.execute(
+        select(EstateFile).where(EstateFile.id == uuid.UUID(estate_file_id))
+    )
+    estate_result.scalar_one().assigned_to_id = uuid.UUID(reviewer_id)
+    await db_session.commit()
 
     if target_status in {"submitted_quality_check", "reviewed", "verified", "needs_correction"}:
         submitted = await client.post(
@@ -333,7 +345,20 @@ async def create_estate_report_record(
 
 
 async def seed_estate_report_records(client: AsyncClient, db_session, mock_minio):
-    admin_headers, _ = await register_user(client, "estate-reports-admin@test.com", db_session, "admin")
+    admin_headers, admin_id = await register_user(client, "estate-reports-admin@test.com", db_session, "admin")
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=uuid.UUID(admin_id),
+        role_slug="assistant_master",
+        assigned_by=uuid.UUID(admin_id),
+    )
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=uuid.UUID(admin_id),
+        role_slug="master",
+        assigned_by=uuid.UUID(admin_id),
+    )
+    await db_session.commit()
     capture_headers, _ = await register_user(client, "estate-reports-capture@test.com", db_session, "editor")
     workspace = await client.post(
         "/api/v1/workspaces",
@@ -346,6 +371,8 @@ async def seed_estate_report_records(client: AsyncClient, db_session, mock_minio
         client,
         capture_headers=capture_headers,
         reviewer_headers=admin_headers,
+        db_session=db_session,
+        reviewer_id=admin_id,
         payload=estate_report_payload(workspace_id),
     )
     cover_folder_id = primary_data["scan_folders"]["file_cover"]["id"]
@@ -364,6 +391,8 @@ async def seed_estate_report_records(client: AsyncClient, db_session, mock_minio
         client,
         capture_headers=capture_headers,
         reviewer_headers=admin_headers,
+        db_session=db_session,
+        reviewer_id=admin_id,
         payload=estate_report_payload(
             workspace_id,
             estate_file_no="E/500/2026",

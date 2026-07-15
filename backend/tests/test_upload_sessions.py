@@ -104,6 +104,39 @@ async def test_create_upload_session_and_resume_state(client: AsyncClient, mock_
 
 
 @pytest.mark.asyncio
+async def test_create_upload_session_rejects_unbounded_or_inconsistent_geometry(client: AsyncClient, mock_minio):
+    headers = await get_auth_headers(client, "chunk-geometry@test.com")
+    ws_id = await create_workspace(client, headers)
+    folder_id = await create_folder(client, headers, ws_id)
+
+    excessive = await client.post(
+        "/api/v1/uploads/sessions",
+        json={
+            "file_name": "hostile.bin",
+            "size_bytes": 1,
+            "folder_id": folder_id,
+            "total_chunks": 1_000_000_000,
+            "chunk_size": 1,
+        },
+        headers=headers,
+    )
+    inconsistent = await client.post(
+        "/api/v1/uploads/sessions",
+        json={
+            "file_name": "inconsistent.bin",
+            "size_bytes": 10,
+            "folder_id": folder_id,
+            "total_chunks": 2,
+            "chunk_size": 2,
+        },
+        headers=headers,
+    )
+
+    assert excessive.status_code == 422
+    assert inconsistent.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_complete_upload_rejects_missing_chunks(client: AsyncClient, mock_minio):
     """Completion is rejected until all declared chunks have been uploaded."""
     headers = await get_auth_headers(client, "chunk-missing@test.com")
@@ -181,3 +214,23 @@ async def test_complete_upload_assembles_file_record(client: AsyncClient, mock_m
 
     stored = b"".join(mock_minio._storage.values())
     assert b"hello world" in stored
+
+
+@pytest.mark.asyncio
+async def test_chunk_size_must_match_declared_geometry(client: AsyncClient, mock_minio):
+    headers = await get_auth_headers(client, "chunk-exact-size@test.com")
+    ws_id = await create_workspace(client, headers)
+    folder_id = await create_folder(client, headers, ws_id)
+    created = await client.post(
+        "/api/v1/uploads/sessions",
+        json={"file_name": "one.bin", "size_bytes": 1, "folder_id": folder_id, "total_chunks": 1, "chunk_size": 100},
+        headers=headers,
+    )
+
+    response = await client.post(
+        f"/api/v1/uploads/sessions/{created.json()['id']}/chunks/0",
+        files={"chunk": ("chunk", io.BytesIO(b"X" * 100), "application/octet-stream")},
+        headers=headers,
+    )
+
+    assert response.status_code == 413

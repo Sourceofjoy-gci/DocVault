@@ -8,7 +8,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_current_active_user
+from app.api.deps import get_db, get_current_active_user, is_records_administrator
 from app.models import User, Workspace, RetentionCategory, LegalHold, FileRecord
 from app.services.permissions import can_access, require_permission
 
@@ -69,7 +69,12 @@ async def list_retention_categories(
     query = select(RetentionCategory)
     if workspace_id is not None:
         await require_permission(db, user, "workspace", workspace_id, "viewer")
-        query = query.where(RetentionCategory.workspace_id == workspace_id)
+        query = query.where(
+            RetentionCategory.workspace_id.is_(None)
+            | (RetentionCategory.workspace_id == workspace_id)
+        )
+    else:
+        query = query.where(RetentionCategory.workspace_id.is_(None))
     result = await db.execute(query.order_by(RetentionCategory.name))
     cats = result.scalars().all()
     return [
@@ -99,7 +104,7 @@ async def create_retention_category(
         if not ws_result.scalar_one_or_none():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found")
         await require_permission(db, user, "workspace", data.workspace_id, "manager")
-    elif user.role != "admin":
+    elif not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admin can create global retention categories")
     cat = RetentionCategory(
         name=data.name,
@@ -132,7 +137,7 @@ async def update_retention_category(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Retention category not found")
     if cat.workspace_id:
         await require_permission(db, user, "workspace", cat.workspace_id, "manager")
-    elif user.role != "admin":
+    elif not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admin can update global retention categories")
 
     if data.name is not None:
@@ -165,7 +170,7 @@ async def delete_retention_category(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Retention category not found")
     if cat.workspace_id:
         await require_permission(db, user, "workspace", cat.workspace_id, "manager")
-    elif user.role != "admin":
+    elif not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admin can delete global retention categories")
     await db.delete(cat)
     await db.commit()
@@ -203,8 +208,9 @@ async def list_legal_holds(
         query = query.where(LegalHold.file_id == file_id)
     result = await db.execute(query.order_by(LegalHold.placed_at.desc()))
     holds = []
+    records_admin = await is_records_administrator(db, user)
     for hold in result.scalars().all():
-        if user.role == "admin" or await can_access(db, user, "file", hold.file_id, "viewer", include_deleted=True):
+        if records_admin or await can_access(db, user, "file", hold.file_id, "viewer", include_deleted=True):
             holds.append(hold)
     return [
         LegalHoldResponse(
@@ -227,7 +233,7 @@ async def place_legal_hold(
     file_result = await db.execute(
         select(FileRecord).where(
             and_(FileRecord.id == data.file_id, FileRecord.is_deleted == False)  # noqa: E712
-        )
+        ).with_for_update()
     )
     if not file_result.scalar_one_or_none():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")

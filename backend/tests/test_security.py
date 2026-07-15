@@ -1,6 +1,8 @@
 """Security, malware scanning, and quarantine tests."""
 
 import io
+import uuid
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -8,6 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 import app.models as models
+from app.services import rbac
 
 
 async def register_and_login(
@@ -24,6 +27,10 @@ async def register_and_login(
         result = await db_session.execute(select(models.User).where(models.User.email == email))
         user = result.scalar_one()
         user.role = role
+        if role == "admin":
+            await rbac.assign_role_to_user(
+                db_session, target_user_id=user.id, role_slug="master", assigned_by=user.id
+            )
         await db_session.commit()
     login_resp = await client.post(
         "/api/v1/auth/login",
@@ -107,6 +114,25 @@ async def user_id_from_headers(client: AsyncClient, headers: dict) -> str:
 
 
 @pytest.mark.asyncio
+async def test_technical_administrator_cannot_administer_quarantine(client: AsyncClient, db_session):
+    email = "quarantine-technical-admin@test.com"
+    headers = await register_and_login(client, email)
+    result = await db_session.execute(select(models.User).where(models.User.email == email))
+    user = result.scalar_one()
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=user.id,
+        role_slug="system_administrator",
+        assigned_by=user.id,
+    )
+    await db_session.commit()
+
+    response = await client.get("/api/v1/security/quarantine", headers=headers)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_upload_queues_malware_scan(client: AsyncClient, mock_minio, scan_calls):
     headers = await register_and_login(client, "scan-queue@test.com")
     ws_id = await create_workspace(client, headers)
@@ -137,6 +163,29 @@ async def test_quarantined_file_blocks_download_and_preview(client: AsyncClient,
     download = await client.get(f"/api/v1/files/{file_id}", headers=owner_headers)
     preview = await client.get(f"/api/v1/files/{file_id}/preview", headers=owner_headers)
 
+    assert download.status_code == 423
+    assert preview.status_code == 423
+
+
+@pytest.mark.asyncio
+async def test_pending_scan_blocks_download_and_preview_when_scanning_is_required(
+    client: AsyncClient, mock_minio, scan_calls, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.api.v1.files.settings",
+        SimpleNamespace(MALWARE_SCAN_REQUIRED=True, API_V1_PREFIX="/api/v1"),
+    )
+    owner_headers = await register_and_login(client, "pending-scan-owner@test.com")
+    ws_id = await create_workspace(client, owner_headers)
+    folder_id = await create_folder(client, owner_headers, ws_id)
+    uploaded = await upload_image(client, owner_headers, folder_id)
+
+    download = await client.get(f"/api/v1/files/{uploaded['id']}", headers=owner_headers)
+    preview = await client.get(
+        f"/api/v1/files/{uploaded['id']}/preview", headers=owner_headers
+    )
+
+    assert scan_calls == [uploaded["current_version_id"]]
     assert download.status_code == 423
     assert preview.status_code == 423
 
@@ -175,6 +224,62 @@ async def test_admin_can_list_release_and_delete_quarantine(client: AsyncClient,
     assert deleted.status_code == 204
     info = await client.get(f"/api/v1/files/{file_id}/info", headers=owner_headers)
     assert info.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_quarantine_delete_rejects_file_under_legal_hold(client: AsyncClient, db_session, mock_minio):
+    owner_headers = await register_and_login(client, "quarantine-held-owner@test.com")
+    admin_headers = await register_and_login(client, "quarantine-held-admin@test.com", db_session, role="admin")
+    ws_id = await create_workspace(client, owner_headers)
+    folder_id = await create_folder(client, owner_headers, ws_id)
+    uploaded = await upload_image(client, owner_headers, folder_id)
+    await client.post(
+        f"/api/v1/security/versions/{uploaded['current_version_id']}/quarantine",
+        json={"reason": "review"},
+        headers=admin_headers,
+    )
+    await client.post(
+        "/api/v1/governance/legal-holds",
+        json={"file_id": uploaded["id"], "reason": "active case"},
+        headers=owner_headers,
+    )
+
+    deleted = await client.delete(
+        f"/api/v1/security/versions/{uploaded['current_version_id']}",
+        headers=admin_headers,
+    )
+
+    assert deleted.status_code == 409
+    assert "legal hold" in deleted.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_infected_verdict_cannot_be_overwritten_or_released(client: AsyncClient, db_session, mock_minio):
+    owner_headers = await register_and_login(client, "infected-owner@test.com")
+    admin_headers = await register_and_login(client, "infected-admin@test.com", db_session, role="admin")
+    ws_id = await create_workspace(client, owner_headers)
+    folder_id = await create_folder(client, owner_headers, ws_id)
+    uploaded = await upload_image(client, owner_headers, folder_id)
+    version_result = await db_session.execute(
+        select(models.FileVersion).where(
+            models.FileVersion.id == uuid.UUID(uploaded["current_version_id"])
+        )
+    )
+    version = version_result.scalar_one()
+    version.virus_scan_status = "infected"
+    await db_session.commit()
+
+    released = await client.post(
+        f"/api/v1/security/versions/{version.id}/release", headers=admin_headers
+    )
+    overwritten = await client.post(
+        f"/api/v1/security/versions/{version.id}/quarantine",
+        json={"reason": "manual override"},
+        headers=admin_headers,
+    )
+
+    assert released.status_code == 409
+    assert overwritten.status_code == 409
 
 
 @pytest.mark.asyncio

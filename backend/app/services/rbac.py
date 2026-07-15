@@ -83,6 +83,18 @@ DEFAULT_PERMISSIONS: tuple[dict[str, str], ...] = (
 )
 
 ALL_APPLICATION_PERMISSION_KEYS = {item["permission_key"] for item in DEFAULT_PERMISSIONS}
+SYSTEM_ADMIN_PERMISSION_KEYS = {
+    "users.view",
+    "users.create",
+    "users.edit",
+    "users.deactivate",
+    "users.delete",
+    "roles.assign",
+    "roles.manage",
+    "audit.view",
+    "settings.manage",
+    "reports.access_control",
+}
 
 
 VIEW_SECTIONS = {
@@ -175,7 +187,7 @@ ROLE_PERMISSION_KEYS: dict[str, set[str]] = {
         "reports.view",
         "file.comment",
     },
-    "system_administrator": ALL_APPLICATION_PERMISSION_KEYS,
+    "system_administrator": SYSTEM_ADMIN_PERMISSION_KEYS,
     "data_capture_officer": CAPTURE_EDIT_SECTIONS,
 }
 
@@ -185,7 +197,7 @@ LEGACY_ROLE_MAP = {
     "viewer": set(),
 }
 
-ALL_RECORD_ROLES = {"master", "deputy_master", "system_administrator"}
+ALL_RECORD_ROLES = {"master", "deputy_master"}
 ASSIGNED_RECORD_ROLES = {"assistant_master", "estate_examiner"}
 OWN_OR_ASSIGNED_RECORD_ROLES = {"data_capture_officer", "records_clerk"}
 
@@ -200,6 +212,7 @@ def role_name_for_slug(slug: str) -> str:
 async def ensure_default_rbac(db: AsyncSession) -> None:
     """Create default roles, permissions, and role grants if missing."""
     changed = False
+    created_role_slugs: set[str] = set()
     permission_result = await db.execute(select(models.Permission))
     permissions_by_key = {item.permission_key: item for item in permission_result.scalars().all()}
 
@@ -223,6 +236,7 @@ async def ensure_default_rbac(db: AsyncSession) -> None:
             )
             db.add(role)
             roles_by_slug[role.slug] = role
+            created_role_slugs.add(role.slug)
             changed = True
 
     if changed:
@@ -237,7 +251,10 @@ async def ensure_default_rbac(db: AsyncSession) -> None:
         (item.role_id, item.permission_id)
         for item in role_permission_result.scalars().all()
     }
-    for role_slug, permission_keys in ROLE_PERMISSION_KEYS.items():
+    # Defaults are bootstrap data, not an authorization reconciler. Re-applying
+    # them on every request would silently undo operator revocations.
+    for role_slug in created_role_slugs:
+        permission_keys = ROLE_PERMISSION_KEYS[role_slug]
         role = roles_by_slug[role_slug]
         for permission_key in permission_keys:
             permission = permissions_by_key[permission_key]
@@ -453,8 +470,13 @@ async def replace_role_permissions(db: AsyncSession, *, role_slug: str, permissi
 
 
 def access_control_report_csv(rows: list[dict[str, str]]) -> str:
+    from app.services.csv_security import safe_csv_cell
+
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=["user_id", "email", "display_name", "roles", "permissions"])
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows(
+        {key: safe_csv_cell(value) for key, value in row.items()}
+        for row in rows
+    )
     return output.getvalue()

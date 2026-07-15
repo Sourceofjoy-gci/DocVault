@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_active_user, get_db, require_role
+from app.api.deps import get_current_active_user, get_db, require_records_administrator
 import app.models as models
 from app.services import rbac
 
@@ -432,7 +432,7 @@ async def scalar_count(db: AsyncSession, model) -> int:
 @router.get("/usage")
 async def usage_report(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     return await usage_metrics(db)
 
@@ -440,7 +440,7 @@ async def usage_report(
 @router.get("/sharing")
 async def sharing_report(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     result = await db.execute(
         select(func.count(models.ResourcePermission.id), func.count(func.distinct(models.ResourcePermission.resource_id))).where(
@@ -457,7 +457,7 @@ async def sharing_report(
 @router.get("/audit")
 async def audit_report(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     total = await scalar_count(db, models.AuditEntry)
     action_result = await db.execute(select(models.AuditEntry.action, func.count(models.AuditEntry.id)).group_by(models.AuditEntry.action))
@@ -470,7 +470,7 @@ async def audit_report(
 @router.get("/retention")
 async def retention_report(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     active_holds = await db.execute(
         select(func.count(models.LegalHold.id)).where(models.LegalHold.released_at.is_(None))
@@ -488,7 +488,7 @@ async def retention_report(
 @router.get("/search")
 async def search_report(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     jobs_by_status = await db.execute(select(models.IndexingJob.status, func.count(models.IndexingJob.id)).group_by(models.IndexingJob.status))
     return {
@@ -500,7 +500,7 @@ async def search_report(
 @router.get("/storage")
 async def storage_report(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     result = await db.execute(
         select(
@@ -533,7 +533,7 @@ async def storage_report(
 @router.get("/user-activity")
 async def user_activity_report(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     users = (await db.execute(select(models.User).order_by(models.User.email))).scalars().all()
     items = []
@@ -1187,7 +1187,7 @@ async def estate_export_csv(
 async def export_report_csv(
     report: str = Query("usage"),
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     if report != "usage":
         raise HTTPException(404, "CSV export is not available for this report")

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, get_db
+from app.core.api_token_scopes import scopes_cover, validate_api_token_scopes
 import app.models as models
 
 router = APIRouter(prefix="/api-tokens", tags=["api-tokens"])
@@ -28,6 +29,11 @@ class ApiTokenCreate(BaseModel):
         if not value:
             raise ValueError("Token name is required")
         return value[:120]
+
+    @field_validator("scopes")
+    @classmethod
+    def validate_scopes(cls, value: list[str]) -> list[str]:
+        return validate_api_token_scopes(value)
 
 
 class ApiTokenResponse(BaseModel):
@@ -73,9 +79,25 @@ def ensure_token_scope(request: Request, scope: str) -> None:
 @router.post("", response_model=ApiTokenCreateResponse, status_code=status.HTTP_201_CREATED)
 async def create_token(
     data: ApiTokenCreate,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user),
 ):
+    if getattr(request.state, "auth_method", "jwt") == "api_token":
+        parent_scopes = list(getattr(request.state, "api_token_scopes", []) or [])
+        if not scopes_cover(parent_scopes, data.scopes):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Child API token scopes must be a subset of the parent token",
+            )
+        parent_expiry = getattr(request.state, "api_token_expires_at", None)
+        if parent_expiry and (
+            data.expires_at is None or data.expires_at > parent_expiry
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Child API token cannot outlive the parent token",
+            )
     raw_token = f"dv_{secrets.token_urlsafe(32)}"
     token_hash = hash_token(raw_token)
     token = models.ApiToken(

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_current_active_user, get_current_user
-from app.core import hash_password, verify_password, create_access_token, create_refresh_token, decode_access_token
+from app.core import hash_password, verify_password, create_access_token, create_refresh_token, decode_refresh_token
 from app.config import settings
 from app.models import AuditEntry, RefreshSession, User
 from app.services import rbac
@@ -194,8 +194,8 @@ async def login(
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     refresh_token = request.cookies.get("refresh_token")
-    payload = decode_access_token(refresh_token) if refresh_token else None
-    if not payload or payload.get("type") != "refresh":
+    payload = decode_refresh_token(refresh_token) if refresh_token else None
+    if not payload:
         return _refresh_unauthorized("Invalid refresh token")
 
     user_id = payload.get("sub")
@@ -290,7 +290,7 @@ async def logout(
     db: AsyncSession = Depends(get_db),
 ):
     token = request.cookies.get("refresh_token")
-    payload = decode_access_token(token) if token else None
+    payload = decode_refresh_token(token) if token else None
     if payload and payload.get("sid") and payload.get("sub"):
         try:
             session_id = uuid.UUID(payload["sid"])

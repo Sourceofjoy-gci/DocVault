@@ -8,7 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.config import settings
-from app.core import decode_access_token, hash_password
+from app.core import decode_refresh_token, hash_password
 from app.models import AuditEntry, RefreshSession, User, Workspace
 from app.services import rbac
 
@@ -137,6 +137,30 @@ async def test_refresh_token(client: AsyncClient):
     assert_refresh_cookie_deleted(reused)
 
 
+@pytest.mark.asyncio
+async def test_refresh_token_cannot_authenticate_as_bearer_access_token(client: AsyncClient):
+    await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "refresh-purpose@test.com",
+            "password": "password123",
+            "display_name": "Refresh Purpose",
+        },
+    )
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "refresh-purpose@test.com", "password": "password123"},
+    )
+    refresh_token = login.cookies["refresh_token"]
+
+    response = await client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {refresh_token}"},
+    )
+
+    assert response.status_code == 401
+
+
 def assert_refresh_cookie_deleted(response) -> None:
     cookie = response.headers["set-cookie"]
     assert 'refresh_token=""' in cookie
@@ -157,7 +181,7 @@ async def test_expired_refresh_deletes_cookie(client: AsyncClient, db_session):
         json={"email": "expired-refresh@test.com", "password": "password123"},
     )
     refresh_cookie = login.cookies["refresh_token"]
-    session_id = uuid.UUID(decode_access_token(refresh_cookie)["sid"])
+    session_id = uuid.UUID(decode_refresh_token(refresh_cookie)["sid"])
     session = (await db_session.execute(
         select(RefreshSession).where(RefreshSession.id == session_id)
     )).scalar_one()

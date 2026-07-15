@@ -136,6 +136,32 @@ services:
       opensearch:
         condition: service_healthy
 
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${RELEASE_VERSION:-dev}
+        REVISION: ${RELEASE_REVISION:-unknown}
+        BUILD_DATE: ${RELEASE_BUILD_DATE:-unknown}
+    command: celery -A app.worker beat --loglevel=info
+    environment:
+      DATABASE_URL: postgresql+asyncpg://docuvault:docuvault@postgres:5432/docuvault
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: docuvault
+      MINIO_SECRET_KEY: docuvaultsecret
+      MINIO_BUCKET: docuvault
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-changeme}
+      JWT_ALGORITHM: HS256
+      JWT_EXPIRATION_MINUTES: 30
+      API_V1_PREFIX: /api/v1
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   traefik:
     image: traefik:3.0@sha256:a208c74fd80a566d4ea376053bff73d31616d7af3f1465a7747b8b89ee34d97e
     ports:

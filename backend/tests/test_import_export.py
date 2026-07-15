@@ -5,6 +5,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.models import User
+from app.services import rbac
 
 
 async def admin_headers(client: AsyncClient, db_session) -> dict:
@@ -15,6 +16,9 @@ async def admin_headers(client: AsyncClient, db_session) -> dict:
     result = await db_session.execute(select(User).where(User.email == "import-export-admin@test.com"))
     user = result.scalar_one()
     user.role = "admin"
+    await rbac.assign_role_to_user(
+        db_session, target_user_id=user.id, role_slug="master", assigned_by=user.id
+    )
     await db_session.commit()
     db_session.expire_all()
     login = await client.post(

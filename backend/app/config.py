@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     PUBLIC_REGISTRATION_ROLE: str = "editor"
     ABUSE_LIMITS_ENABLED: bool = False
     TRUSTED_PROXY_CIDRS: str = ""
+    MALWARE_SCAN_REQUIRED: bool = False
+    CLAMAV_HOST: str = ""
+    CLAMAV_PORT: int = 3310
+    CLAMAV_TIMEOUT_SECONDS: float = 30.0
+    CLAMAV_MAX_STREAM_BYTES: int = 110 * 1024 * 1024
 
     API_V1_PREFIX: str = "/api/v1"
 
@@ -81,6 +86,7 @@ class Settings(BaseSettings):
             "DATABASE_URL", "REDIS_URL", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY",
             "MINIO_SECRET_KEY", "OPENSEARCH_ENDPOINT", "OPENSEARCH_USERNAME",
             "OPENSEARCH_PASSWORD", "JWT_SECRET_KEY", "ALLOWED_HOSTS",
+            "CLAMAV_HOST",
         )
         missing = [name for name in required if not str(getattr(self, name)).strip()]
         if missing:
@@ -133,6 +139,14 @@ class Settings(BaseSettings):
             unsafe.append("PUBLIC_REGISTRATION_ROLE")
         if not self.ABUSE_LIMITS_ENABLED:
             unsafe.append("ABUSE_LIMITS_ENABLED")
+        if not self.MALWARE_SCAN_REQUIRED:
+            unsafe.append("MALWARE_SCAN_REQUIRED")
+        if not 1 <= self.CLAMAV_PORT <= 65535:
+            unsafe.append("CLAMAV_PORT")
+        if not 1 <= self.CLAMAV_TIMEOUT_SECONDS <= 120:
+            unsafe.append("CLAMAV_TIMEOUT_SECONDS")
+        if self.CLAMAV_MAX_STREAM_BYTES < 100 * 1024 * 1024:
+            unsafe.append("CLAMAV_MAX_STREAM_BYTES")
         if not self.TRUSTED_PROXY_CIDRS.strip():
             unsafe.append("TRUSTED_PROXY_CIDRS")
         else:

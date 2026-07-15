@@ -22,6 +22,9 @@ PRODUCTION = {
     "PUBLIC_REGISTRATION_ROLE": "viewer",
     "ABUSE_LIMITS_ENABLED": True,
     "TRUSTED_PROXY_CIDRS": "10.0.0.0/24,10.0.1.0/24",
+    "MALWARE_SCAN_REQUIRED": True,
+    "CLAMAV_HOST": "clamav",
+    "CLAMAV_PORT": 3310,
 }
 
 
@@ -42,6 +45,7 @@ def settings(**overrides):
         "OPENSEARCH_PASSWORD",
         "JWT_SECRET_KEY",
         "ALLOWED_HOSTS",
+        "CLAMAV_HOST",
     ],
 )
 def test_production_rejects_missing_required_configuration(name):
@@ -73,6 +77,11 @@ def test_production_configuration_accepts_explicit_secure_values():
     configured = settings()
     assert configured.APP_ENV == "production"
     assert configured.allowed_hosts == ["vault.example.org"]
+
+
+def test_production_requires_fail_closed_malware_scanning():
+    with pytest.raises(ValidationError, match="MALWARE_SCAN_REQUIRED"):
+        settings(MALWARE_SCAN_REQUIRED=False)
 
 
 @pytest.mark.parametrize("cidrs", ["", "not-a-network", "10.0.0.0/24,", "0.0.0.0/0", "::/0"])

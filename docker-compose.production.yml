@@ -73,6 +73,11 @@ services:
       PUBLIC_REGISTRATION_ROLE: viewer
       ABUSE_LIMITS_ENABLED: "true"
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:?Set trusted proxy network CIDRs for client address derivation}
+      MALWARE_SCAN_REQUIRED: "true"
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      CLAMAV_TIMEOUT_SECONDS: ${CLAMAV_TIMEOUT_SECONDS:-30}
+      CLAMAV_MAX_STREAM_BYTES: ${CLAMAV_MAX_STREAM_BYTES:-115343360}
     secrets: &application_secrets
       - database_url
       - redis_url
@@ -82,8 +87,37 @@ services:
     depends_on: !override
       production-preflight:
         condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
 
   celery:
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+    environment:
+      <<: *production_backend_environment
+      DATABASE_URL: !reset null
+      REDIS_URL: !reset null
+      MINIO_SECRET_KEY: !reset null
+      JWT_SECRET_KEY: !reset null
+    secrets: *application_secrets
+    depends_on: !override
+      production-preflight:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
+    networks: [application, egress]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 1G}
+        reservations: {cpus: "0.25", memory: 256M}
+
+  celery-beat:
     image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
     build: !reset null
     pull_policy: always
@@ -105,8 +139,29 @@ services:
     tmpfs: [/tmp]
     deploy:
       resources:
-        limits: {cpus: "2.0", memory: 1G}
-        reservations: {cpus: "0.25", memory: 256M}
+        limits: {cpus: "0.5", memory: 256M}
+        reservations: {cpus: "0.1", memory: 128M}
+
+  clamav:
+    image: ${CLAMAV_IMAGE_REF:?Set CLAMAV_IMAGE_REF to an immutable ClamAV image digest}
+    pull_policy: always
+    networks: [application]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    tmpfs: [/tmp]
+    volumes:
+      - clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdscan", "--ping", "1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 2m
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 2G}
+        reservations: {cpus: "0.25", memory: 512M}
 
   frontend:
     image: ${DOCUVAULT_FRONTEND_REF:?Set DOCUVAULT_FRONTEND_REF to an immutable registry digest}
@@ -147,7 +202,7 @@ services:
         published: "443"
         protocol: tcp
         mode: host
-    networks: [edge]
+    networks: [edge, docker-control]
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
@@ -157,6 +212,7 @@ services:
     command:
       - --api.dashboard=false
       - --providers.docker=true
+      - --providers.docker.endpoint=tcp://docker-socket-proxy:2375
       - --providers.docker.exposedbydefault=false
       - --providers.file.filename=/etc/traefik/dynamic.yml
       - --entrypoints.web.address=:80
@@ -168,14 +224,37 @@ services:
       - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Set ACME_EMAIL for certificate expiry notices}
       - --certificatesresolvers.letsencrypt.acme.storage=/acme/acme.json
       - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+    volumes: !override
       - ./traefik-production.yml:/etc/traefik/dynamic.yml:ro
       - traefik_acme:/acme
     deploy:
       resources:
         limits: {cpus: "1.0", memory: 256M}
         reservations: {cpus: "0.10", memory: 64M}
+
+  docker-socket-proxy:
+    image: ${DOCKER_SOCKET_PROXY_IMAGE_REF:?Set DOCKER_SOCKET_PROXY_IMAGE_REF to an immutable socket-proxy image digest}
+    pull_policy: always
+    environment:
+      CONTAINERS: "1"
+      SERVICES: "1"
+      NETWORKS: "1"
+      TASKS: "1"
+      INFO: "1"
+      VERSION: "1"
+      POST: "0"
+    networks: [docker-control]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/run, /tmp]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 64M}
+        reservations: {cpus: "0.05", memory: 16M}
 
   grafana:
     profiles: [bundled-nonproduction]
@@ -211,6 +290,9 @@ networks:
   observability:
     internal: true
   egress:
+  docker-control:
+    internal: true
 
 volumes:
   traefik_acme:
+  clamav_data:

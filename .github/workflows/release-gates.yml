@@ -39,8 +39,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11.15"
           cache: pip
@@ -68,7 +68,7 @@ jobs:
         run: python ../.github/scripts/validate_junit.py artifacts/junit.xml --allowed-skip "test_upload"
       - name: Retain backend evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: backend-test-evidence
           path: backend/artifacts/
@@ -82,8 +82,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20.20.2"
           cache: npm
@@ -107,7 +107,7 @@ jobs:
           npm run build 2>&1 | tee artifacts/build.log
       - name: Retain frontend evidence and build
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: frontend-build-evidence
           path: |
@@ -123,8 +123,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11.15"
           cache: pip
@@ -135,10 +135,10 @@ jobs:
           mkdir -p artifacts
           python -m alembic heads | tee artifacts/alembic-heads.log
           test "$(grep -c ' (head)$' artifacts/alembic-heads.log)" -eq 1
-          grep -q '^026_add_refresh_sessions (head)$' artifacts/alembic-heads.log
+          grep -q '^028_bound_active_ocr_jobs (head)$' artifacts/alembic-heads.log
       - name: Retain migration evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: migration-evidence
           path: backend/artifacts/
@@ -149,7 +149,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Validate Compose
         run: |
           mkdir -p artifacts
@@ -159,6 +159,8 @@ jobs:
             2>&1 | tee artifacts/compose-dev-config.log
           export DOCUVAULT_BACKEND_REF="ghcr.io/example/docuvault/backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           export DOCUVAULT_FRONTEND_REF="ghcr.io/example/docuvault/frontend@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          export CLAMAV_IMAGE_REF="ghcr.io/example/clamav@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          export DOCKER_SOCKET_PROXY_IMAGE_REF="ghcr.io/example/docker-socket-proxy@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
           for secret in postgres database_url redis redis_tls_ca redis_tls_cert redis_tls_key redis_url minio_root minio_runtime opensearch_admin opensearch_runtime opensearch_healthcheck grafana keycloak jwt; do
             printf 'ci-placeholder-%s' "$secret" > "artifacts/$secret.secret"
           done
@@ -184,10 +186,55 @@ jobs:
           python -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Retain Compose evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: compose-evidence
           path: artifacts/
+          retention-days: 90
+
+  source-security:
+    name: Secret, dependency, SAST, and license gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@02c5e83432fe5497fd85b873b6c9f16a8578e1d9 # v3
+        with:
+          languages: python,javascript-typescript
+          build-mode: none
+      - name: Analyze source with CodeQL
+        uses: github/codeql-action/analyze@02c5e83432fe5497fd85b873b6c9f16a8578e1d9 # v3
+        with:
+          category: /language:combined
+          output: codeql-results
+          upload: never
+      - name: Enforce CodeQL warning/error policy
+        run: python .github/scripts/enforce_sarif.py codeql-results
+      - name: Scan dependencies, secrets, misconfiguration, and licenses (reject unknown/high/critical)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig,license
+          severity: UNKNOWN,HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+          format: json
+          output: source-security.json
+      - name: Retain source security evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: source-security-evidence
+          path: |
+            source-security.json
+            codeql-results/
           retention-days: 90
 
   production-images:
@@ -197,8 +244,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      CLAMAV_IMAGE: clamav/clamav:1.4.3@sha256:75fb5fd95fcbe1d7e6d240c369c1572b686ee2c95949d1042b5148de8eddebb4
+      SOCKET_PROXY_IMAGE: tecnativa/docker-socket-proxy:0.3.0@sha256:9e4b9e7517a6b660f2cc903a19b257b1852d5b3344794e3ea334ff00ae677ac2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Define immutable candidate metadata
         run: |
           echo "RELEASE_VERSION=sha-${GITHUB_SHA}" >> "$GITHUB_ENV"
@@ -219,6 +269,8 @@ jobs:
             --build-arg REVISION="$GITHUB_SHA" \
             --build-arg BUILD_DATE="$BUILD_DATE" \
             --tag "$FRONTEND_IMAGE" frontend 2>&1 | tee artifacts/frontend-image.log
+          docker pull "$CLAMAV_IMAGE"
+          docker pull "$SOCKET_PROXY_IMAGE"
       - name: Inspect runtime users and release metadata
         run: |
           set -o pipefail
@@ -228,18 +280,32 @@ jobs:
           docker image inspect "$FRONTEND_IMAGE" | jq -e '.[0].Config.Labels["org.opencontainers.image.revision"] == env.GITHUB_SHA'
           test "$(docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c 'find /app -type f \( -path "*/tests/*" -o -name ".env*" -o -name "test_*.py" \) -print -quit')" = ""
       - name: Generate application SBOMs
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@df80a981bc6edbc4e220a492d3cbe9f5547a6e75 # v0.17.9
         with:
           image: ${{ env.BACKEND_IMAGE }}
           format: spdx-json
           output-file: artifacts/backend.spdx.json
           upload-artifact: false
       - name: Generate frontend SBOM
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@df80a981bc6edbc4e220a492d3cbe9f5547a6e75 # v0.17.9
         with:
           image: ${{ env.FRONTEND_IMAGE }}
           format: spdx-json
           output-file: artifacts/frontend.spdx.json
+          upload-artifact: false
+      - name: Generate ClamAV SBOM
+        uses: anchore/sbom-action@df80a981bc6edbc4e220a492d3cbe9f5547a6e75 # v0.17.9
+        with:
+          image: ${{ env.CLAMAV_IMAGE }}
+          format: spdx-json
+          output-file: artifacts/clamav.spdx.json
+          upload-artifact: false
+      - name: Generate Docker socket proxy SBOM
+        uses: anchore/sbom-action@df80a981bc6edbc4e220a492d3cbe9f5547a6e75 # v0.17.9
+        with:
+          image: ${{ env.SOCKET_PROXY_IMAGE }}
+          format: spdx-json
+          output-file: artifacts/docker-socket-proxy.spdx.json
           upload-artifact: false
       - name: Scan backend image (release blocking)
         id: scan-backend
@@ -263,13 +329,39 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: false
           exit-code: '1'
+      - name: Scan ClamAV image (release blocking)
+        id: scan-clamav
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.CLAMAV_IMAGE }}
+          format: json
+          output: artifacts/clamav-trivy.json
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+      - name: Scan Docker socket proxy image (release blocking)
+        id: scan-socket-proxy
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.SOCKET_PROXY_IMAGE }}
+          format: json
+          output: artifacts/docker-socket-proxy-trivy.json
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
       - name: Enforce vulnerability policy after retaining both scan results
         env:
           BACKEND_SCAN: ${{ steps.scan-backend.outcome }}
           FRONTEND_SCAN: ${{ steps.scan-frontend.outcome }}
+          CLAMAV_SCAN: ${{ steps.scan-clamav.outcome }}
+          SOCKET_PROXY_SCAN: ${{ steps.scan-socket-proxy.outcome }}
         run: |
           test "$BACKEND_SCAN" = success
           test "$FRONTEND_SCAN" = success
+          test "$CLAMAV_SCAN" = success
+          test "$SOCKET_PROXY_SCAN" = success
       - name: Publish immutable candidate tags and capture registry digests
         if: github.event_name != 'pull_request'
         env:
@@ -290,6 +382,8 @@ jobs:
             "$backend_ref" "$frontend_ref" > artifacts/staging.env
           printf 'DOCUVAULT_BACKEND_REF=%s\nDOCUVAULT_FRONTEND_REF=%s\n' \
             "$backend_ref" "$frontend_ref" > artifacts/production.env
+          printf 'CLAMAV_IMAGE_REF=%s\nDOCKER_SOCKET_PROXY_IMAGE_REF=%s\n' \
+            "$CLAMAV_IMAGE" "$SOCKET_PROXY_IMAGE" | tee -a artifacts/staging.env >> artifacts/production.env
       - name: Render and verify staging and production promotion inputs
         if: github.event_name != 'pull_request'
         run: |
@@ -301,6 +395,8 @@ jobs:
           export POSTGRES_DB=vault POSTGRES_USER=vault_app MINIO_ROOT_USER=minio_bootstrap
           export MINIO_ENDPOINT=https://objects.example MINIO_ACCESS_KEY=vault_runtime MINIO_BUCKET=vault
           export OPENSEARCH_ENDPOINT=https://search.example:9200 OPENSEARCH_USERNAME=vault_runtime
+          export CLAMAV_IMAGE_REF="$CLAMAV_IMAGE"
+          export DOCKER_SOCKET_PROXY_IMAGE_REF="$SOCKET_PROXY_IMAGE"
           export GRAFANA_ADMIN_USER=grafana_operator KEYCLOAK_ADMIN_USER=keycloak_operator
           export ALLOWED_HOSTS=vault.example PUBLIC_HOST=vault.example ACME_EMAIL=ops@example.org JWT_ALGORITHM=HS256 JWT_EXPIRATION_MINUTES=30 TRUSTED_PROXY_CIDRS=172.16.0.0/12
           export POSTGRES_PASSWORD_FILE=artifacts/postgres.secret DATABASE_URL_FILE=artifacts/database_url.secret
@@ -324,7 +420,7 @@ jobs:
             --production-config artifacts/production-compose.json
       - name: Retain production artifact evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: production-image-evidence
           path: artifacts/
@@ -333,7 +429,7 @@ jobs:
   release-gate:
     name: Release gate
     if: always()
-    needs: [backend-tests, frontend-tests, migration-graph, compose-validation, production-images]
+    needs: [backend-tests, frontend-tests, migration-graph, compose-validation, source-security, production-images]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every release check
@@ -343,9 +439,11 @@ jobs:
           MIGRATIONS: ${{ needs.migration-graph.result }}
           COMPOSE: ${{ needs.compose-validation.result }}
           IMAGES: ${{ needs.production-images.result }}
+          SOURCE_SECURITY: ${{ needs.source-security.result }}
         run: |
           test "$BACKEND" = success
           test "$FRONTEND" = success
           test "$MIGRATIONS" = success
           test "$COMPOSE" = success
           test "$IMAGES" = success
+          test "$SOURCE_SECURITY" = success

@@ -10,6 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_active_user
 import app.models as models
 from app.services.permissions import require_permission
+from app.services.governance import (
+    file_workspace_id,
+    has_active_legal_hold,
+    is_quarantine_managed,
+)
 
 router = APIRouter(prefix="/lifecycle", tags=["lifecycle"])
 
@@ -88,8 +93,11 @@ def _lifecycle_response(file_record) -> LifecycleResponse:
     )
 
 
-async def _get_file(db: AsyncSession, file_id: uuid.UUID):
-    result = await db.execute(select(models.FileRecord).where(models.FileRecord.id == file_id))
+async def _get_file(db: AsyncSession, file_id: uuid.UUID, *, for_update: bool = False):
+    query = select(models.FileRecord).where(models.FileRecord.id == file_id)
+    if for_update:
+        query = query.with_for_update()
+    result = await db.execute(query)
     file_record = result.scalar_one_or_none()
     if not file_record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
@@ -116,10 +124,37 @@ async def update_file_lifecycle_state(
     user=Depends(get_current_active_user),
 ):
     """Transition a file through an allowed lifecycle state change."""
-    file_record = await _get_file(db, file_id)
+    file_record = await _get_file(db, file_id, for_update=True)
     await require_permission(db, user, "file", file_record.id, "editor", include_deleted=True)
 
     current_state = getattr(file_record, "lifecycle_state", "active")
+    if data.state != current_state and await is_quarantine_managed(db, file_record):
+        db.add(
+            models.AuditEntry(
+                user_id=user.id,
+                action="governance.transition_denied",
+                resource_type="file",
+                resource_id=file_record.id,
+                metadata_={"from": current_state, "to": data.state, "reason": "quarantine"},
+            )
+        )
+        await db.commit()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Quarantined files must be released through the security workflow",
+        )
+    if data.state in {"in_trash", "disposed"} and await has_active_legal_hold(db, file_record.id):
+        db.add(
+            models.AuditEntry(
+                user_id=user.id,
+                action="governance.transition_denied",
+                resource_type="file",
+                resource_id=file_record.id,
+                metadata_={"from": current_state, "to": data.state, "reason": "legal_hold"},
+            )
+        )
+        await db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "File is under active legal hold")
     if data.state != current_state and data.state not in ALLOWED_TRANSITIONS.get(current_state, set()):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -157,12 +192,19 @@ async def update_file_retention_policy(
     user=Depends(get_current_active_user),
 ):
     """Set version retention policy fields for a file."""
-    file_record = await _get_file(db, file_id)
+    file_record = await _get_file(db, file_id, for_update=True)
     await require_permission(db, user, "file", file_record.id, "manager", include_deleted=True)
 
     if data.retention_category_id is not None:
+        workspace_id = await file_workspace_id(db, file_record)
         category_result = await db.execute(
-            select(models.RetentionCategory).where(models.RetentionCategory.id == data.retention_category_id)
+            select(models.RetentionCategory).where(
+                models.RetentionCategory.id == data.retention_category_id,
+                (
+                    models.RetentionCategory.workspace_id.is_(None)
+                    | (models.RetentionCategory.workspace_id == workspace_id)
+                ),
+            )
         )
         if not category_result.scalar_one_or_none():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Retention category not found")
@@ -195,8 +237,21 @@ async def prune_file_versions(
     user=Depends(get_current_active_user),
 ):
     """Prune old versions using the file's version retention count."""
-    file_record = await _get_file(db, file_id)
+    file_record = await _get_file(db, file_id, for_update=True)
     await require_permission(db, user, "file", file_record.id, "manager", include_deleted=True)
+
+    if await has_active_legal_hold(db, file_record.id):
+        db.add(
+            models.AuditEntry(
+                user_id=user.id,
+                action="governance.version_prune_denied",
+                resource_type="file",
+                resource_id=file_record.id,
+                metadata_={"reason": "legal_hold"},
+            )
+        )
+        await db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "File is under active legal hold")
 
     retain_count = file_record.version_retention_count
     if retain_count is None:

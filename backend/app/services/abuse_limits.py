@@ -10,19 +10,27 @@ from starlette.responses import JSONResponse
 
 
 class FixedWindowLimiter:
-    def __init__(self) -> None:
-        self._buckets: dict[str, tuple[float, int]] = {}
+    def __init__(self, *, max_buckets: int = 10_000) -> None:
+        self._buckets: dict[str, tuple[float, int, float]] = {}
         self._lock = threading.Lock()
+        self.max_buckets = max_buckets
 
     def allow(self, key: str, *, limit: int, window_seconds: int, now: float | None = None) -> bool:
         current = time.monotonic() if now is None else now
         with self._lock:
-            started, count = self._buckets.get(key, (current, 0))
+            existing = self._buckets.get(key)
+            if existing is None and len(self._buckets) >= self.max_buckets:
+                expired = [bucket_key for bucket_key, (_, _, expires) in self._buckets.items() if expires <= current]
+                for bucket_key in expired:
+                    self._buckets.pop(bucket_key, None)
+                if len(self._buckets) >= self.max_buckets:
+                    return False
+            started, count, _expires = self._buckets.get(key, (current, 0, current + window_seconds))
             if current - started >= window_seconds:
                 started, count = current, 0
             if count >= limit:
                 return False
-            self._buckets[key] = (started, count + 1)
+            self._buckets[key] = (started, count + 1, started + window_seconds)
             return True
 
 

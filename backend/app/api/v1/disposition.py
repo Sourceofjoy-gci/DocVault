@@ -8,8 +8,9 @@ from pydantic import BaseModel
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_role
+from app.api.deps import get_db, require_records_administrator
 import app.models as models
+from app.services.governance import has_active_legal_hold
 
 router = APIRouter(prefix="/disposition", tags=["disposition"])
 
@@ -63,8 +64,11 @@ def _response(record) -> DispositionResponse:
     )
 
 
-async def _get_record(db: AsyncSession, disposition_id: uuid.UUID):
-    result = await db.execute(select(models.DispositionRecord).where(models.DispositionRecord.id == disposition_id))
+async def _get_record(db: AsyncSession, disposition_id: uuid.UUID, *, for_update: bool = False):
+    query = select(models.DispositionRecord).where(models.DispositionRecord.id == disposition_id)
+    if for_update:
+        query = query.with_for_update()
+    result = await db.execute(query)
     record = result.scalar_one_or_none()
     if not record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Disposition record not found")
@@ -83,7 +87,7 @@ async def _has_active_legal_hold(db: AsyncSession, file_id: uuid.UUID) -> bool:
 @router.post("/generate", response_model=list[DispositionResponse], status_code=status.HTTP_201_CREATED)
 async def generate_disposition_queue(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     """Generate disposition queue records for files due under retention categories."""
     existing_result = await db.execute(select(models.DispositionRecord.file_id))
@@ -123,7 +127,7 @@ async def generate_disposition_queue(
 @router.get("/queue", response_model=list[DispositionResponse])
 async def list_disposition_queue(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     result = await db.execute(
         select(models.DispositionRecord)
@@ -138,9 +142,9 @@ async def approve_disposition(
     disposition_id: uuid.UUID,
     data: DispositionActionRequest,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
-    record = await _get_record(db, disposition_id)
+    record = await _get_record(db, disposition_id, for_update=True)
     if record.status != "queued":
         raise HTTPException(status.HTTP_409_CONFLICT, "Only queued dispositions can be approved")
     record.status = "approved"
@@ -158,9 +162,9 @@ async def reject_disposition(
     disposition_id: uuid.UUID,
     data: DispositionActionRequest,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
-    record = await _get_record(db, disposition_id)
+    record = await _get_record(db, disposition_id, for_update=True)
     if record.status != "queued":
         raise HTTPException(status.HTTP_409_CONFLICT, "Only queued dispositions can be rejected")
     record.status = "rejected"
@@ -178,17 +182,24 @@ async def complete_disposition(
     disposition_id: uuid.UUID,
     data: CompleteDispositionRequest,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
-    record = await _get_record(db, disposition_id)
+    record = await _get_record(db, disposition_id, for_update=True)
     if record.status != "approved":
         raise HTTPException(status.HTTP_409_CONFLICT, "Only approved dispositions can be completed")
-    file_result = await db.execute(select(models.FileRecord).where(models.FileRecord.id == record.file_id))
+    file_result = await db.execute(
+        select(models.FileRecord)
+        .where(models.FileRecord.id == record.file_id)
+        .with_for_update()
+    )
     file_record = file_result.scalar_one_or_none()
     category_result = await db.execute(select(models.RetentionCategory).where(models.RetentionCategory.id == record.retention_category_id))
     category = category_result.scalar_one_or_none()
     if not file_record or not category:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Disposition source record not found")
+
+    if data.action in {"delete", "destroy", "dispose"} and await has_active_legal_hold(db, file_record.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "File is protected by an active legal hold")
 
     if data.action == "archive":
         file_record.lifecycle_state = "archived"
@@ -224,7 +235,7 @@ async def complete_disposition(
 async def get_disposition_certificate(
     disposition_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     record = await _get_record(db, disposition_id)
     if not record.certificate:

@@ -383,13 +383,13 @@ async def test_search_only_returns_accessible_files(client: AsyncClient, mock_mi
 
 
 @pytest.mark.asyncio
-async def test_system_administrator_has_owner_access_to_all_user_uploaded_files(
+async def test_system_administrator_does_not_inherit_user_document_access(
     client: AsyncClient,
     db_session,
     mock_minio,
 ):
     owner_headers, _owner_id = await register_and_login(client, "perm-owner-admin-bypass@test.com")
-    admin_headers, _admin_id = await make_system_administrator(
+    admin_headers, admin_id = await make_system_administrator(
         client,
         db_session,
         "perm-system-admin-bypass@test.com",
@@ -413,27 +413,50 @@ async def test_system_administrator_has_owner_access_to_all_user_uploaded_files(
         json={"name": "renamed-by-admin.txt"},
         headers=admin_headers,
     )
+    group = await client.post(
+        "/api/v1/permissions/groups", json={"name": "Owner-only group"}, headers=owner_headers
+    )
+    groups_response = await client.get("/api/v1/permissions/groups", headers=admin_headers)
+    add_self_response = await client.post(
+        f"/api/v1/permissions/groups/{group.json()['id']}/members",
+        json={"user_id": admin_id},
+        headers=admin_headers,
+    )
+    workspace_update = await client.patch(
+        f"/api/v1/workspaces/{workspace_id}",
+        json={"name": "technical-admin-rename"},
+        headers=admin_headers,
+    )
+    workspace_delete = await client.delete(
+        f"/api/v1/workspaces/{workspace_id}", headers=admin_headers
+    )
+    global_metadata = await client.post(
+        "/api/v1/metadata",
+        json={"name": "Technical admin field", "field_type": "text", "is_required": False},
+        headers=admin_headers,
+    )
+    global_retention = await client.post(
+        "/api/v1/governance/retention",
+        json={"name": "Technical admin retention", "retention_days": 30, "disposal_action": "review"},
+        headers=admin_headers,
+    )
 
     assert workspace_response.status_code == 200
-    workspace_summary = next(workspace for workspace in workspace_response.json() if workspace["id"] == workspace_id)
-    assert workspace_summary["owner_display_name"] == "perm-owner-admin-bypass"
-    assert workspace_summary["owner_email"] == "perm-owner-admin-bypass@test.com"
-    assert workspace_summary["folder_count"] == 1
-    assert workspace_summary["file_count"] == 1
-    assert workspace_summary["storage_bytes"] == len(b"admin bypass fixture")
-    assert workspace_summary["last_activity_at"]
-    assert contents_response.status_code == 200
-    assert file_id in {item["id"] for item in contents_response.json()["items"]}
-    assert info_response.status_code == 200
-    assert info_response.json()["id"] == file_id
-    assert download_response.status_code == 200
-    assert download_response.content == b"admin bypass fixture"
-    assert rename_response.status_code == 200
-    assert rename_response.json()["name"] == "renamed-by-admin.txt"
+    assert workspace_id not in {workspace["id"] for workspace in workspace_response.json()}
+    assert contents_response.status_code in {403, 404}
+    assert info_response.status_code in {403, 404}
+    assert download_response.status_code in {403, 404}
+    assert rename_response.status_code in {403, 404}
+    assert group.json()["id"] not in {item["id"] for item in groups_response.json()}
+    assert add_self_response.status_code == 403
+    assert workspace_update.status_code == 403
+    assert workspace_delete.status_code == 403
+    assert global_metadata.status_code == 403
+    assert global_retention.status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_system_administrator_permission_bypass_returns_owner_level(
+async def test_system_administrator_has_no_implicit_resource_permission(
     client: AsyncClient,
     db_session,
     mock_minio,
@@ -465,9 +488,9 @@ async def test_system_administrator_permission_bypass_returns_owner_level(
     folder_level = await permissions.get_effective_permission(db_session, admin, "folder", uuid.UUID(folder_id))
     file_level = await permissions.get_effective_permission(db_session, admin, "file", uuid.UUID(file_id))
 
-    assert workspace_level == "owner"
-    assert folder_level == "owner"
-    assert file_level == "owner"
+    assert workspace_level is None
+    assert folder_level is None
+    assert file_level is None
 
 
 @pytest.mark.asyncio

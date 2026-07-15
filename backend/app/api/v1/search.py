@@ -124,8 +124,9 @@ async def _postgres_search(
         "modified": FileRecord.updated_at,
     }.get(sort, FileRecord.updated_at.desc())
 
+    candidate_limit = min(1000, page * size * 5)
     result = await db.execute(
-        select(FileRecord).where(and_(*filters)).order_by(order_col)
+        select(FileRecord).where(and_(*filters)).order_by(order_col).limit(candidate_limit)
     )
     records = await filter_accessible_files(db, user, result.scalars().all())
     total = len(records)

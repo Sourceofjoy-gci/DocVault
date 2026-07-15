@@ -83,7 +83,7 @@ async def test_audit_filters_by_user_action_resource_and_date(client: AsyncClien
     )
     await db_session.commit()
     now = datetime.datetime.utcnow()
-    await add_audit_entry(
+    entry = await add_audit_entry(
         db_session,
         user_id=user_id,
         action="upload",
@@ -91,7 +91,7 @@ async def test_audit_filters_by_user_action_resource_and_date(client: AsyncClien
         resource_id=resource_id,
         created_at=now - datetime.timedelta(hours=1),
     )
-    await add_audit_entry(
+    entry = await add_audit_entry(
         db_session,
         user_id=user_id,
         action="download",
@@ -136,7 +136,7 @@ async def test_audit_requires_admin(client: AsyncClient, db_session):
 async def test_audit_csv_export(client: AsyncClient, db_session):
     admin_headers, admin_id = await register_and_login(client, "audit-export-admin@test.com", db_session, role="admin")
     resource_id = uuid.uuid4()
-    await add_audit_entry(
+    entry = await add_audit_entry(
         db_session,
         user_id=admin_id,
         action="download",
@@ -144,6 +144,8 @@ async def test_audit_csv_export(client: AsyncClient, db_session):
         resource_id=resource_id,
         created_at=datetime.datetime.utcnow(),
     )
+    entry.user_agent = "=HYPERLINK(\"https://attacker.invalid\")"
+    await db_session.commit()
 
     response = await client.get(
         "/api/v1/audit/export.csv",
@@ -156,3 +158,5 @@ async def test_audit_csv_export(client: AsyncClient, db_session):
     assert "id,user_id,user_display_name,user_email,user_label,action,resource_type,resource_id,resource_label,ip_address,user_agent,created_at" in response.text
     assert "audit-export-admin,audit-export-admin@test.com,audit-export-admin (audit-export-admin@test.com)" in response.text
     assert "download" in response.text
+    assert "'=HYPERLINK" in response.text
+    assert ",=HYPERLINK" not in response.text

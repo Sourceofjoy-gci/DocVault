@@ -18,6 +18,20 @@ celery_app.conf.update(
     task_track_started=True,
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    beat_schedule={
+        "reconcile-malware-scans": {
+            "task": "files.reconcile_malware_scans",
+            "schedule": 300.0,
+        },
+        "expire-upload-sessions": {
+            "task": "files.expire_upload_sessions",
+            "schedule": 3600.0,
+        },
+        "reconcile-ocr-jobs": {
+            "task": "files.reconcile_ocr_jobs",
+            "schedule": 300.0,
+        },
+    },
 )
 
 

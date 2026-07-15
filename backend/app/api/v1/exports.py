@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_role
+from app.api.deps import get_db, require_records_administrator
 import app.models as models
 from app.tasks.exports import run_export_job
 from app.api.v1.imports import ImportExportJobResponse, ensure_workspace, job_response
@@ -25,7 +25,7 @@ class ExportJobCreate(BaseModel):
 async def create_export_job(
     data: ExportJobCreate,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     await ensure_workspace(db, data.workspace_id)
     artifact = {
@@ -58,7 +58,7 @@ async def create_export_job(
 async def get_export_job(
     job_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     result = await db.execute(select(models.ImportExportJob).where(models.ImportExportJob.id == job_id, models.ImportExportJob.job_type == "export"))
     job = result.scalar_one_or_none()
@@ -71,7 +71,7 @@ async def get_export_job(
 async def download_export(
     job_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     result = await db.execute(select(models.ImportExportJob).where(models.ImportExportJob.id == job_id, models.ImportExportJob.job_type == "export"))
     job = result.scalar_one_or_none()

@@ -19,6 +19,16 @@ def test_fixed_window_limit_resets_after_window():
     assert limiter.allow("anonymous-upload:198.51.100.2", limit=1, window_seconds=60, now=160.0)
 
 
+def test_fixed_window_limit_evicts_expired_client_buckets():
+    limiter = FixedWindowLimiter(max_buckets=100)
+    for index in range(100):
+        assert limiter.allow(f"login:198.51.100.{index}", limit=1, window_seconds=60, now=100.0)
+    assert limiter.allow("login:overflow", limit=1, window_seconds=60, now=100.0) is False
+    assert limiter.allow("login:198.51.100.0", limit=1, window_seconds=60, now=100.0) is False
+
+    assert len(limiter._buckets) == 100
+
+
 def _limited_app(*, trusted_proxy_cidrs: str = "") -> FastAPI:
     app = FastAPI()
     app.add_middleware(

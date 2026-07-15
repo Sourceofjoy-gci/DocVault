@@ -9,7 +9,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import select, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_current_active_user
+from app.api.deps import get_db, get_current_active_user, is_records_administrator
 from app.models import User, Workspace, Folder, FileRecord
 from app.services.permissions import can_access, list_accessible_workspaces, require_permission
 
@@ -237,7 +237,7 @@ async def update_workspace(
     workspace = result.scalar_one_or_none()
     if not workspace:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found")
-    if workspace.owner_id != user.id and user.role != "admin":
+    if workspace.owner_id != user.id and not await is_records_administrator(db, user):
         if not await can_access(db, user, "workspace", workspace_id, "viewer"):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only owner or admin can update workspace")
         await require_permission(db, user, "workspace", workspace_id, "manager")
@@ -271,7 +271,7 @@ async def delete_workspace(
     workspace = result.scalar_one_or_none()
     if not workspace:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found")
-    if user.role != "admin":
+    if not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admin can delete workspace")
     # Check for files inside the workspace
     folder_result = await db.execute(

@@ -1,5 +1,7 @@
 """Business RBAC tests for estate digitisation."""
 
+import uuid
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -9,10 +11,43 @@ import app.models as models
 from app.services import rbac
 
 
-def test_system_administrator_role_includes_every_application_permission():
-    permission_keys = {item["permission_key"] for item in rbac.DEFAULT_PERMISSIONS}
+def test_system_administrator_role_includes_only_technical_permissions():
+    assert rbac.ROLE_PERMISSION_KEYS["system_administrator"] == {
+        "users.view",
+        "users.create",
+        "users.edit",
+        "users.deactivate",
+        "users.delete",
+        "roles.assign",
+        "roles.manage",
+        "audit.view",
+        "settings.manage",
+        "reports.access_control",
+    }
 
-    assert rbac.ROLE_PERMISSION_KEYS["system_administrator"] == permission_keys
+
+@pytest.mark.asyncio
+async def test_custom_role_permission_revocation_survives_default_ensure(db_session: AsyncSession):
+    await rbac.ensure_default_rbac(db_session)
+    await rbac.replace_role_permissions(
+        db_session,
+        role_slug="assistant_master",
+        permission_keys=["file.view"],
+    )
+    await db_session.commit()
+
+    await rbac.ensure_default_rbac(db_session)
+    role_result = await db_session.execute(
+        select(models.Role).where(models.Role.slug == "assistant_master")
+    )
+    role = role_result.scalar_one()
+    grant_result = await db_session.execute(
+        select(models.Permission.permission_key)
+        .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
+        .where(models.RolePermission.role_id == role.id)
+    )
+
+    assert set(grant_result.scalars().all()) == {"file.view"}
 
 
 async def register_and_login(
@@ -116,7 +151,8 @@ async def test_default_business_roles_and_permissions_are_exposed(
     permission_keys = {permission["permission_key"] for permission in permissions_resp.json()}
     assert {"file.verify", "roles.assign", "reports.export", "physical_file.update_movement"} <= permission_keys
     assert matrix_resp.json()["data_capture_officer"]["file.verify"] is False
-    assert matrix_resp.json()["system_administrator"]["file.edit.draft"] is True
+    assert matrix_resp.json()["system_administrator"]["file.edit.draft"] is False
+    assert matrix_resp.json()["system_administrator"]["roles.assign"] is True
 
 
 @pytest.mark.asyncio
@@ -226,8 +262,15 @@ async def test_capture_creator_cannot_edit_verified_record(
     db_session: AsyncSession,
 ):
     admin_email = "rbac-verified-lock-admin@test.com"
-    admin_headers, _admin_id = await register_and_login(client, admin_email)
+    admin_headers, admin_id = await register_and_login(client, admin_email)
     await set_legacy_role(db_session, admin_email, "admin")
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=uuid.UUID(admin_id),
+        role_slug="assistant_master",
+        assigned_by=uuid.UUID(admin_id),
+    )
+    await db_session.commit()
     capture_headers, _capture_id = await register_and_login(client, "rbac-verified-lock-owner@test.com")
     workspace_id = await create_workspace(client, capture_headers, "Verified lock workspace")
     payload = estate_payload(workspace_id)
@@ -235,6 +278,11 @@ async def test_capture_creator_cannot_edit_verified_record(
     create_resp = await client.post("/api/v1/estate-files", json=payload, headers=capture_headers)
     assert create_resp.status_code == 201, create_resp.text
     estate_file_id = create_resp.json()["id"]
+    estate_result = await db_session.execute(
+        select(models.EstateFile).where(models.EstateFile.id == uuid.UUID(estate_file_id))
+    )
+    estate_result.scalar_one().assigned_to_id = uuid.UUID(admin_id)
+    await db_session.commit()
 
     verify_resp = await client.post(
         f"/api/v1/estate-files/{estate_file_id}/verify",
@@ -252,7 +300,7 @@ async def test_capture_creator_cannot_edit_verified_record(
 
 
 @pytest.mark.asyncio
-async def test_system_administrator_can_assign_roles_and_edit_estate_content(
+async def test_system_administrator_can_assign_roles_but_cannot_edit_estate_content(
     client: AsyncClient,
     db_session: AsyncSession,
 ):
@@ -276,7 +324,7 @@ async def test_system_administrator_can_assign_roles_and_edit_estate_content(
     )
 
     assert assign_resp.status_code == 200, assign_resp.text
-    assert admin_edit_resp.status_code == 200, admin_edit_resp.text
+    assert admin_edit_resp.status_code == 403, admin_edit_resp.text
 
 
 @pytest.mark.asyncio

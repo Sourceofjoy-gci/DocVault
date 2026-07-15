@@ -7,7 +7,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_current_active_user
+from app.api.deps import get_db, get_current_active_user, is_records_administrator
 import app.models as models
 from app.services.permissions import (
     VALID_PERMISSION_LEVELS,
@@ -146,7 +146,7 @@ async def _get_group_for_management(db: AsyncSession, group_id: uuid.UUID, user)
     group = result.scalar_one_or_none()
     if not group:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
-    if getattr(user, "role", None) != "admin" and group.created_by_id != user.id:
+    if group.created_by_id != user.id and not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the group creator or an admin can manage this group")
     return group
 
@@ -227,7 +227,7 @@ async def list_groups(
 ):
     """List groups available for share dialogs."""
     query = select(models.Group)
-    if getattr(user, "role", None) != "admin":
+    if not await is_records_administrator(db, user):
         query = query.where(
             models.Group.id.in_(
                 select(models.GroupMember.group_id).where(models.GroupMember.user_id == user.id)

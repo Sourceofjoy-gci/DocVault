@@ -8,6 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 import app.models as models
+from app.services import rbac
 
 
 async def register_and_login(client: AsyncClient, email: str, db_session=None, role: str | None = None) -> tuple[dict, str]:
@@ -19,6 +20,10 @@ async def register_and_login(client: AsyncClient, email: str, db_session=None, r
         result = await db_session.execute(select(models.User).where(models.User.email == email))
         user = result.scalar_one()
         user.role = role
+        if role == "admin":
+            await rbac.assign_role_to_user(
+                db_session, target_user_id=user.id, role_slug="master", assigned_by=user.id
+            )
         await db_session.commit()
         db_session.expire_all()
     login_resp = await client.post(
@@ -147,3 +152,31 @@ async def test_disposition_rejection(client: AsyncClient, db_session, mock_minio
 
     assert rejected.status_code == 200
     assert rejected.json()["status"] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_disposition_completion_rechecks_active_legal_hold(client: AsyncClient, db_session, mock_minio):
+    admin_headers, _ = await register_and_login(client, "disposition-hold-race@test.com", db_session, role="admin")
+    file_id, _ = await create_due_file(client, admin_headers)
+    generated = await client.post("/api/v1/disposition/generate", headers=admin_headers)
+    disposition_id = generated.json()[0]["id"]
+    await client.post(
+        f"/api/v1/disposition/{disposition_id}/approve",
+        json={"reason": "retention met"},
+        headers=admin_headers,
+    )
+    hold = await client.post(
+        "/api/v1/governance/legal-holds",
+        json={"file_id": file_id, "reason": "litigation started"},
+        headers=admin_headers,
+    )
+
+    completed = await client.post(
+        f"/api/v1/disposition/{disposition_id}/complete",
+        json={"action": "destroy"},
+        headers=admin_headers,
+    )
+
+    assert hold.status_code == 201
+    assert completed.status_code == 409
+    assert "legal hold" in completed.json()["detail"].lower()

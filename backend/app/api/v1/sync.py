@@ -5,7 +5,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_user, get_db
@@ -191,17 +191,46 @@ async def create_event(
 @router.get("/changes")
 async def list_changes(
     since_revision: int = Query(0, ge=0),
+    cursor: uuid.UUID | None = Query(default=None),
+    limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_active_user),
 ):
+    cursor_filter = models.SyncEvent.revision > since_revision
+    if cursor is not None:
+        cursor_result = await db.execute(
+            select(models.SyncEvent).where(
+                models.SyncEvent.id == cursor,
+                models.SyncEvent.user_id == user.id,
+            )
+        )
+        cursor_event = cursor_result.scalar_one_or_none()
+        if cursor_event is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Sync cursor not found")
+        cursor_filter = or_(
+            models.SyncEvent.revision > cursor_event.revision,
+            and_(
+                models.SyncEvent.revision == cursor_event.revision,
+                models.SyncEvent.created_at > cursor_event.created_at,
+            ),
+            and_(
+                models.SyncEvent.revision == cursor_event.revision,
+                models.SyncEvent.created_at == cursor_event.created_at,
+                models.SyncEvent.id > cursor_event.id,
+            ),
+        )
     result = await db.execute(
         select(models.SyncEvent)
-        .where(models.SyncEvent.user_id == user.id, models.SyncEvent.revision > since_revision)
-        .order_by(models.SyncEvent.revision.asc(), models.SyncEvent.created_at.asc())
+        .where(models.SyncEvent.user_id == user.id, cursor_filter)
+        .order_by(models.SyncEvent.revision.asc(), models.SyncEvent.created_at.asc(), models.SyncEvent.id.asc())
+        .limit(limit + 1)
     )
-    events = [event_response(event).model_dump() for event in result.scalars().all()]
+    rows = list(result.scalars().all())
+    has_more = len(rows) > limit
+    events = [event_response(event).model_dump() for event in rows[:limit]]
     latest = max((event["revision"] for event in events), default=since_revision)
-    return {"events": events, "latest_revision": latest}
+    next_cursor = str(rows[min(len(rows), limit) - 1].id) if rows else None
+    return {"events": events, "latest_revision": latest, "has_more": has_more, "next_cursor": next_cursor}
 
 
 @router.post("/conflicts")

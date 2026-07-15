@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import logging
 import mimetypes
 import uuid
 from datetime import datetime
@@ -35,6 +36,7 @@ except ImportError:
 
 
 router = APIRouter(prefix="/files", tags=["files"])
+logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE = 100 * 1024 * 1024  # 100 MB
 BLOCKED_MIME_TYPES = {
@@ -219,10 +221,18 @@ class StarResponse(BaseModel):
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-async def get_file_or_404(db: AsyncSession, file_id: uuid.UUID, include_deleted: bool = False) -> FileRecord:
+async def get_file_or_404(
+    db: AsyncSession,
+    file_id: uuid.UUID,
+    include_deleted: bool = False,
+    *,
+    for_update: bool = False,
+) -> FileRecord:
     query = select(FileRecord).where(FileRecord.id == file_id)
     if not include_deleted:
         query = query.where(FileRecord.is_deleted == False)
+    if for_update:
+        query = query.with_for_update()
     result = await db.execute(query)
     file = result.scalar_one_or_none()
     if not file:
@@ -405,8 +415,11 @@ def file_version_response(version: FileVersion, file_record: FileRecord, creator
 
 
 def ensure_version_not_quarantined(version: FileVersion) -> None:
-    if getattr(version, "virus_scan_status", None) in {"quarantined", "infected"}:
+    scan_status = getattr(version, "virus_scan_status", None)
+    if scan_status in {"quarantined", "infected"}:
         raise HTTPException(423, "File is quarantined")
+    if settings.MALWARE_SCAN_REQUIRED and scan_status != "clean":
+        raise HTTPException(423, "File has not passed malware scanning")
 
 
 def queue_virus_scan(file_version_id: uuid.UUID | str | None) -> None:
@@ -415,7 +428,7 @@ def queue_virus_scan(file_version_id: uuid.UUID | str | None) -> None:
     try:
         task_virus_scan.delay(str(file_version_id))
     except Exception:
-        pass
+        logger.exception("Failed to queue mandatory malware scan for file_version_id=%s", file_version_id)
 
 
 async def enforce_data_protection_policy(db: AsyncSession, file_id: uuid.UUID, operation: str) -> None:
@@ -507,7 +520,6 @@ async def upload_file(
     mime_type = file.content_type or "application/octet-stream"
     if mime_type in BLOCKED_MIME_TYPES:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "File type is blocked")
-    await ensure_storage_quota(db, folder.workspace_id, file_size)
     original_name = file.filename or "unknown"
 
     if zip_mode not in {"keep", "extract"}:
@@ -521,6 +533,12 @@ async def upload_file(
         entries = read_zip_entries(contents)
         if not entries:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "ZIP file does not contain extractable files")
+        if any(
+            (mimetypes.guess_type(entry.file_name)[0] or "application/octet-stream") in BLOCKED_MIME_TYPES
+            for entry in entries
+        ):
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "ZIP contains a blocked file type")
+        await ensure_storage_quota(db, folder.workspace_id, sum(len(entry.data) for entry in entries))
 
         root_name = original_name.rsplit(".", 1)[0].strip() or "archive"
         root_folder = await get_or_create_child_folder(db, root_name, folder.workspace_id, folder.id, user.id)
@@ -615,6 +633,8 @@ async def upload_file(
             folders=[zip_folder_response(folder) for folder in created_folders.values()],
             files=extracted_files,
         )
+
+    await ensure_storage_quota(db, folder.workspace_id, file_size)
 
     # Duplicate detection
     dup_result = await db.execute(
@@ -915,7 +935,9 @@ async def permanently_delete_file(
     user: User = Depends(get_current_active_user),
 ):
     """Permanently delete a trashed file."""
-    result = await db.execute(select(FileRecord).where(FileRecord.id == file_id))
+    result = await db.execute(
+        select(FileRecord).where(FileRecord.id == file_id).with_for_update()
+    )
     file_record = result.scalar_one_or_none()
     if not file_record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
@@ -983,7 +1005,7 @@ async def download_file(
     user: User = Depends(get_current_active_user),
 ):
     """Stream file from MinIO with Content-Disposition header."""
-    file_record = await get_file_or_404(db, file_id)
+    file_record = await get_file_or_404(db, file_id, for_update=True)
     await require_permission(db, user, "file", file_record.id, "downloader")
 
     if not file_record.current_version_id:
@@ -1120,6 +1142,8 @@ async def upload_new_version(
     file_hash = compute_sha256(contents)
     file_size = len(contents)
     mime_type = file.content_type or file_record.mime_type
+    folder = await get_folder_or_404(db, file_record.folder_id)
+    await ensure_storage_quota(db, folder.workspace_id, file_size)
 
     v_result = await db.execute(
         select(FileVersion).where(FileVersion.file_id == file_id)
@@ -1186,6 +1210,8 @@ async def restore_version(
     old_version: FileVersion = v_result.scalar_one_or_none()
     if not old_version:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Version not found")
+    folder = await get_folder_or_404(db, file_record.folder_id)
+    await ensure_storage_quota(db, folder.workspace_id, old_version.size_bytes)
 
     all_v_result = await db.execute(
         select(FileVersion).where(FileVersion.file_id == file_id)
@@ -1215,6 +1241,8 @@ async def restore_version(
         created_by_id=user.id,
         change_note=f"Restored from version {old_version.version_number}",
         restored_from_version_id=old_version.id,
+        virus_scan_status=old_version.virus_scan_status,
+        virus_scan_at=old_version.virus_scan_at,
     )
     db.add(new_version)
     await db.flush()
@@ -1318,7 +1346,7 @@ async def soft_delete_file(
     user: User = Depends(get_current_active_user),
 ):
     """Soft-delete a file (move to trash)."""
-    file_record = await get_file_or_404(db, file_id)
+    file_record = await get_file_or_404(db, file_id, for_update=True)
     await require_permission(db, user, "file", file_record.id, "editor")
     # Check for active legal holds — file under litigation cannot be deleted
     hold_result = await db.execute(

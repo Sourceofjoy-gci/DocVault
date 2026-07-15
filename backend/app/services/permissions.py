@@ -47,12 +47,12 @@ def highest_permission(levels: Iterable[str | None]) -> str | None:
 
 
 async def has_unrestricted_resource_access(db: AsyncSession, user) -> bool:
-    if getattr(user, "role", None) == "admin":
-        return True
-    explicit_roles = await rbac.explicit_role_slugs(db, user.id)
-    if explicit_roles:
-        return "system_administrator" in explicit_roles
-    return "system_administrator" in rbac.LEGACY_ROLE_MAP.get(getattr(user, "role", ""), set())
+    """Resource access is always derived from ownership, membership, or a grant.
+
+    Technical administration is deliberately not a data-plane bypass.
+    """
+
+    return False
 
 
 async def _get_workspace(

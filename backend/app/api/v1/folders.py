@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_db, get_current_active_user
-from app.models import User, Workspace, Folder
+from app.models import User, Workspace, Folder, FileRecord
 from app.services.permissions import can_access, require_permission
 
 try:
@@ -576,7 +576,8 @@ async def get_folder_breadcrumb(
         folder = result.scalar_one_or_none()
         if not folder:
             break
-        path.append(BreadcrumbItem(id=str(folder.id), name=folder.name))
+        if await can_access(db, user, "folder", folder.id, "viewer"):
+            path.append(BreadcrumbItem(id=str(folder.id), name=folder.name))
         current_id = folder.parent_id
     path.reverse()
     return path
@@ -724,7 +725,9 @@ async def restore_folder(
 ):
     """Restore folder from trash. Restores parent chain if parents were also trashed."""
     # First check if folder exists (may be deleted)
-    result = await db.execute(select(Folder).where(Folder.id == folder_id))
+    result = await db.execute(
+        select(Folder).where(Folder.id == folder_id).with_for_update()
+    )
     folder = result.scalar_one_or_none()
     if not folder:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Folder not found")
@@ -766,6 +769,15 @@ async def permanently_delete_folder(
     file_ids = await collect_folder_tree_file_ids(db, folder.id)
     if file_ids:
         from app.models import LegalHold
+
+        # Coordinate with legal-hold placement by locking every contained file
+        # in stable order before evaluating the hold invariant.
+        await db.execute(
+            select(FileRecord.id)
+            .where(FileRecord.id.in_(sorted(file_ids, key=str)))
+            .order_by(FileRecord.id)
+            .with_for_update()
+        )
 
         hold_result = await db.execute(
             select(LegalHold).where(

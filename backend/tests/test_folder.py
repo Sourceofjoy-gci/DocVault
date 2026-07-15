@@ -198,6 +198,44 @@ async def test_folder_breadcrumb(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_folder_breadcrumb_omits_unauthorized_ancestors(client: AsyncClient):
+    owner_headers = await get_auth_headers(client, "breadcrumb-owner@test.com")
+    recipient_headers = await get_auth_headers(client, "breadcrumb-recipient@test.com")
+    recipient = await client.get("/api/v1/auth/me", headers=recipient_headers)
+    workspace_id = await create_workspace(client, owner_headers)
+    ancestor = await client.post(
+        "/api/v1/folders",
+        json={"name": "Restricted ancestor", "workspace_id": workspace_id},
+        headers=owner_headers,
+    )
+    child = await client.post(
+        "/api/v1/folders",
+        json={"name": "Shared child", "workspace_id": workspace_id, "parent_id": ancestor.json()["id"]},
+        headers=owner_headers,
+    )
+    grant = await client.post(
+        "/api/v1/permissions",
+        json={
+            "subject_type": "user",
+            "subject_id": recipient.json()["id"],
+            "resource_type": "folder",
+            "resource_id": child.json()["id"],
+            "permission_level": "viewer",
+        },
+        headers=owner_headers,
+    )
+    assert grant.status_code == 201, grant.text
+
+    response = await client.get(
+        f"/api/v1/folders/{child.json()['id']}/breadcrumb",
+        headers=recipient_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == [{"id": child.json()["id"], "name": "Shared child"}]
+
+
+@pytest.mark.asyncio
 async def test_folder_contents(client: AsyncClient):
     """GET /folders/{id}/contents returns immediate children (folders + files)."""
     headers = await get_auth_headers(client, "contents@test.com", "password123")

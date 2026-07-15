@@ -1,5 +1,6 @@
 """API token tests."""
 
+import datetime
 import hashlib
 import uuid
 
@@ -7,7 +8,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.models import ApiToken
+from app.models import ApiToken, User
 
 
 async def auth_headers(client: AsyncClient, email: str) -> dict:
@@ -80,3 +81,113 @@ async def test_api_token_scopes_and_revocation(client: AsyncClient):
 
     after_revoke = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {privileged_token}"})
     assert after_revoke.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_narrow_api_token_cannot_reach_admin_security_action(
+    client: AsyncClient, db_session
+):
+    headers = await auth_headers(client, "admin-token-scope@test.com")
+    result = await db_session.execute(
+        select(User).where(User.email == "admin-token-scope@test.com")
+    )
+    owner = result.scalar_one()
+    owner.role = "admin"
+    await db_session.commit()
+
+    created = await client.post(
+        "/api/v1/api-tokens",
+        json={"name": "Read only", "scopes": ["files:read"]},
+        headers=headers,
+    )
+    token = created.json()["token"]
+
+    response = await client.delete(
+        f"/api/v1/security/versions/{uuid.uuid4()}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_api_token_cannot_delegate_wider_scopes(client: AsyncClient):
+    headers = await auth_headers(client, "token-delegation-scope@test.com")
+    parent = await client.post(
+        "/api/v1/api-tokens",
+        json={"name": "Delegator", "scopes": ["tokens:write"]},
+        headers=headers,
+    )
+
+    response = await client.post(
+        "/api/v1/api-tokens",
+        json={"name": "Wider child", "scopes": ["*"]},
+        headers={"Authorization": f"Bearer {parent.json()['token']}"},
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_api_token_cannot_delegate_beyond_parent_expiry(client: AsyncClient):
+    headers = await auth_headers(client, "token-delegation-expiry@test.com")
+    parent_expiry = datetime.datetime.utcnow() + datetime.timedelta(hours=1)
+    parent = await client.post(
+        "/api/v1/api-tokens",
+        json={
+            "name": "Short delegator",
+            "scopes": ["tokens:write"],
+            "expires_at": parent_expiry.isoformat(),
+        },
+        headers=headers,
+    )
+
+    response = await client.post(
+        "/api/v1/api-tokens",
+        json={"name": "Unbounded child", "scopes": ["tokens:write"]},
+        headers={"Authorization": f"Bearer {parent.json()['token']}"},
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_api_token_can_delegate_subset_with_bounded_expiry(client: AsyncClient):
+    headers = await auth_headers(client, "token-delegation-valid@test.com")
+    parent_expiry = datetime.datetime.utcnow() + datetime.timedelta(hours=2)
+    child_expiry = datetime.datetime.utcnow() + datetime.timedelta(hours=1)
+    parent = await client.post(
+        "/api/v1/api-tokens",
+        json={
+            "name": "Bounded delegator",
+            "scopes": ["tokens:write", "tokens:read"],
+            "expires_at": parent_expiry.isoformat(),
+        },
+        headers=headers,
+    )
+
+    response = await client.post(
+        "/api/v1/api-tokens",
+        json={
+            "name": "Bounded child",
+            "scopes": ["tokens:read"],
+            "expires_at": child_expiry.isoformat(),
+        },
+        headers={"Authorization": f"Bearer {parent.json()['token']}"},
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["scopes"] == ["tokens:read"]
+
+
+@pytest.mark.asyncio
+async def test_api_token_rejects_unknown_scope(client: AsyncClient):
+    headers = await auth_headers(client, "token-invalid-scope@test.com")
+
+    response = await client.post(
+        "/api/v1/api-tokens",
+        json={"name": "Invalid", "scopes": ["made-up:write"]},
+        headers=headers,
+    )
+
+    assert response.status_code == 422
