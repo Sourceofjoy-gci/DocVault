@@ -173,9 +173,11 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     read_only: true
-    tmpfs: [/var/cache/nginx, /var/run]
+    tmpfs:
+      - /var/cache/nginx:uid=101,gid=101,mode=0750
+      - /var/run:uid=101,gid=101,mode=0750
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost/"]
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:8080/"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -190,7 +192,7 @@ services:
       - traefik.http.routers.docuvault.entrypoints=websecure
       - traefik.http.routers.docuvault.tls=true
       - traefik.http.routers.docuvault.tls.certresolver=letsencrypt
-      - traefik.http.services.docuvault.loadbalancer.server.port=80
+      - traefik.http.services.docuvault.loadbalancer.server.port=8080
 
   traefik:
     ports: !override

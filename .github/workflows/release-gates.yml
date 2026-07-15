@@ -247,7 +247,6 @@ jobs:
       packages: write
     env:
       CLAMAV_IMAGE: clamav/clamav:1.5.3@sha256:7f5389ccaa2368c383fa80e167ccfe44348d71e685f926fce4755eed1757673a
-      SOCKET_PROXY_IMAGE: tecnativa/docker-socket-proxy:v0.4.2@sha256:1f3a6f303320723d199d2316a3e82b2e2685d86c275d5e3deeaf182573b47476
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Define immutable candidate metadata
@@ -256,6 +255,7 @@ jobs:
           echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           echo "BACKEND_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/backend:${GITHUB_SHA}" >> "$GITHUB_ENV"
           echo "FRONTEND_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/frontend:${GITHUB_SHA}" >> "$GITHUB_ENV"
+          echo "SOCKET_PROXY_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/docker-socket-proxy:${GITHUB_SHA}" >> "$GITHUB_ENV"
       - name: Build application images once from scratch
         run: |
           mkdir -p artifacts
@@ -270,15 +270,20 @@ jobs:
             --build-arg REVISION="$GITHUB_SHA" \
             --build-arg BUILD_DATE="$BUILD_DATE" \
             --tag "$FRONTEND_IMAGE" frontend 2>&1 | tee artifacts/frontend-image.log
+          docker build --pull --no-cache \
+            --build-arg VERSION="$RELEASE_VERSION" \
+            --build-arg REVISION="$GITHUB_SHA" \
+            --build-arg BUILD_DATE="$BUILD_DATE" \
+            --tag "$SOCKET_PROXY_IMAGE" docker-socket-proxy 2>&1 | tee artifacts/docker-socket-proxy-image.log
           docker pull "$CLAMAV_IMAGE"
-          docker pull "$SOCKET_PROXY_IMAGE"
       - name: Inspect runtime users and release metadata
         run: |
           set -o pipefail
-          docker image inspect "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > artifacts/image-inspect.json
+          docker image inspect "$BACKEND_IMAGE" "$FRONTEND_IMAGE" "$SOCKET_PROXY_IMAGE" > artifacts/image-inspect.json
           test "$(docker image inspect --format '{{.Config.User}}' "$BACKEND_IMAGE")" = "10001:10001"
           docker image inspect "$BACKEND_IMAGE" | jq -e '.[0].Config.Labels["org.opencontainers.image.revision"] == env.GITHUB_SHA'
           docker image inspect "$FRONTEND_IMAGE" | jq -e '.[0].Config.Labels["org.opencontainers.image.revision"] == env.GITHUB_SHA'
+          docker image inspect "$SOCKET_PROXY_IMAGE" | jq -e '.[0].Config.Labels["org.opencontainers.image.revision"] == env.GITHUB_SHA'
           test "$(docker run --rm --entrypoint sh "$BACKEND_IMAGE" -c 'find /app -type f \( -path "*/tests/*" -o -name ".env*" -o -name "test_*.py" \) -print -quit')" = ""
       - name: Generate application SBOMs
         uses: anchore/sbom-action@df80a981bc6edbc4e220a492d3cbe9f5547a6e75 # v0.17.9
@@ -371,20 +376,24 @@ jobs:
           echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$BACKEND_IMAGE"
           docker push "$FRONTEND_IMAGE"
+          docker push "$SOCKET_PROXY_IMAGE"
           backend_digest="$(docker buildx imagetools inspect "$BACKEND_IMAGE" | awk '/^Digest:/ {print $2; exit}')"
           frontend_digest="$(docker buildx imagetools inspect "$FRONTEND_IMAGE" | awk '/^Digest:/ {print $2; exit}')"
+          socket_proxy_digest="$(docker buildx imagetools inspect "$SOCKET_PROXY_IMAGE" | awk '/^Digest:/ {print $2; exit}')"
           test -n "$backend_digest"
           test -n "$frontend_digest"
+          test -n "$socket_proxy_digest"
           backend_ref="${BACKEND_IMAGE%:*}@${backend_digest}"
           frontend_ref="${FRONTEND_IMAGE%:*}@${frontend_digest}"
-          printf '{"candidate":"%s","backend":"%s","frontend":"%s"}\n' \
-            "$GITHUB_SHA" "$backend_ref" "$frontend_ref" > artifacts/release-digests.json
+          socket_proxy_ref="${SOCKET_PROXY_IMAGE%:*}@${socket_proxy_digest}"
+          printf '{"candidate":"%s","backend":"%s","frontend":"%s","docker_socket_proxy":"%s"}\n' \
+            "$GITHUB_SHA" "$backend_ref" "$frontend_ref" "$socket_proxy_ref" > artifacts/release-digests.json
           printf 'DOCUVAULT_BACKEND_REF=%s\nDOCUVAULT_FRONTEND_REF=%s\n' \
             "$backend_ref" "$frontend_ref" > artifacts/staging.env
           printf 'DOCUVAULT_BACKEND_REF=%s\nDOCUVAULT_FRONTEND_REF=%s\n' \
             "$backend_ref" "$frontend_ref" > artifacts/production.env
           printf 'CLAMAV_IMAGE_REF=%s\nDOCKER_SOCKET_PROXY_IMAGE_REF=%s\n' \
-            "$CLAMAV_IMAGE" "$SOCKET_PROXY_IMAGE" | tee -a artifacts/staging.env >> artifacts/production.env
+            "$CLAMAV_IMAGE" "$socket_proxy_ref" | tee -a artifacts/staging.env >> artifacts/production.env
       - name: Render and verify staging and production promotion inputs
         if: github.event_name != 'pull_request'
         run: |
@@ -397,7 +406,6 @@ jobs:
           export MINIO_ENDPOINT=https://objects.example MINIO_ACCESS_KEY=vault_runtime MINIO_BUCKET=vault
           export OPENSEARCH_ENDPOINT=https://search.example:9200 OPENSEARCH_USERNAME=vault_runtime
           export CLAMAV_IMAGE_REF="$CLAMAV_IMAGE"
-          export DOCKER_SOCKET_PROXY_IMAGE_REF="$SOCKET_PROXY_IMAGE"
           export GRAFANA_ADMIN_USER=grafana_operator KEYCLOAK_ADMIN_USER=keycloak_operator
           export ALLOWED_HOSTS=vault.example PUBLIC_HOST=vault.example ACME_EMAIL=ops@example.org JWT_ALGORITHM=HS256 JWT_EXPIRATION_MINUTES=30 TRUSTED_PROXY_CIDRS=172.16.0.0/12
           export POSTGRES_PASSWORD_FILE=artifacts/postgres.secret DATABASE_URL_FILE=artifacts/database_url.secret

@@ -14,7 +14,8 @@ RUN apk add --no-cache \
     c-ares=1.34.8-r0 \
     curl=8.20.0-r0 \
     libcurl=8.20.0-r0 \
-    libexpat=2.8.2-r0
+    libexpat=2.8.2-r0 \
+    && chown -R nginx:nginx /var/cache/nginx /var/run /usr/share/nginx/html /etc/nginx/conf.d
 
 ARG VERSION=dev
 ARG REVISION=unknown
@@ -30,4 +31,6 @@ LABEL org.opencontainers.image.title="DocuVault frontend" \
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-EXPOSE 80
+USER nginx
+
+EXPOSE 8080

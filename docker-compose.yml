@@ -101,7 +101,7 @@ services:
         REVISION: ${RELEASE_REVISION:-unknown}
         BUILD_DATE: ${RELEASE_BUILD_DATE:-unknown}
     ports:
-      - "5173:80"
+      - "5173:8080"
     depends_on:
       api:
         condition: service_healthy
