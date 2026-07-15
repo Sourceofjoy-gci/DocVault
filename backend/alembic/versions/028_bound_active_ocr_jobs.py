@@ -1,14 +1,14 @@
 """Bound active OCR jobs per immutable file version.
 
 Revision ID: 028_bound_active_ocr_jobs
-Revises: 027_separate_system_admin_data_plane
+Revises: 027_system_admin_data_plane
 """
 
 from alembic import op
 import sqlalchemy as sa
 
 revision = "028_bound_active_ocr_jobs"
-down_revision = "027_separate_system_admin_data_plane"
+down_revision = "027_system_admin_data_plane"
 branch_labels = None
 depends_on = None
 

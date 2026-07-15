@@ -1,6 +1,6 @@
 """Separate technical administrators from document data-plane authority.
 
-Revision ID: 027_separate_system_admin_data_plane
+Revision ID: 027_system_admin_data_plane
 Revises: 026_add_refresh_sessions
 """
 
@@ -8,7 +8,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "027_separate_system_admin_data_plane"
+revision = "027_system_admin_data_plane"
 down_revision = "026_add_refresh_sessions"
 branch_labels = None
 depends_on = None
