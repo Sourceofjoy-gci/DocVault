@@ -58,10 +58,30 @@ class MockMinIOClient:
 
     def get_object(self, Bucket, Key):
         data = self._storage.get(Key, b"")
-        obj = MagicMock()
-        obj.read.return_value = data
-        obj.close = MagicMock()
-        return obj
+        body = MagicMock()
+        body.read.return_value = data
+        body.close = MagicMock()
+        return {"Body": body}
+
+
+def test_extract_text_content_reads_and_closes_boto3_body():
+    """Text indexing follows boto3's get_object response contract."""
+    from app.services.search_index import _extract_text_content
+
+    body = MagicMock()
+    body.read.return_value = b"alpha needle body"
+    storage_client = MagicMock()
+    storage_client.get_object.return_value = {"Body": body}
+
+    content = _extract_text_content(
+        "text/plain",
+        "files/alpha.txt",
+        storage_client,
+        "docuvault",
+    )
+
+    assert content == "alpha needle body"
+    body.close.assert_called_once_with()
 
 
 @pytest.fixture

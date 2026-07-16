@@ -12,11 +12,12 @@ from app.models import FileRecord, FileVersion, Folder, Tag, file_tags
 def _extract_text_content(mime_type: str, storage_key: str, storage_client, bucket: str) -> str:
     if not mime_type.startswith("text/"):
         return ""
-    obj = storage_client.get_object(Bucket=bucket, Key=storage_key)
+    response = storage_client.get_object(Bucket=bucket, Key=storage_key)
+    body = response["Body"]
     try:
-        data = obj.read()
+        data = body.read()
     finally:
-        obj.close()
+        body.close()
     return data.decode("utf-8", errors="ignore")
 
 

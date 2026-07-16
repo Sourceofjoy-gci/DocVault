@@ -52,9 +52,9 @@ export default function OwnershipTransferDialog({
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.35)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div style={{ width: 420, background: '#fff', borderRadius: 8, boxShadow: '0 24px 60px rgba(15,23,42,0.24)' }}>
-        <div style={{ padding: 16, borderBottom: '1px solid #f1f5f9', fontWeight: 600 }}>Transfer ownership</div>
+    <div onKeyDown={(event) => event.key === 'Escape' && onClose()} style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.35)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="ownership-dialog-title" style={{ width: 420, background: '#fff', borderRadius: 8, boxShadow: '0 24px 60px rgba(15,23,42,0.24)' }}>
+        <h2 id="ownership-dialog-title" style={{ padding: 16, margin: 0, borderBottom: '1px solid #f1f5f9', fontSize: 16, fontWeight: 600 }}>Transfer ownership</h2>
         <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <input
             value={query}

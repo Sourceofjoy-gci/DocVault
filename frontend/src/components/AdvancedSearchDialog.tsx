@@ -49,9 +49,10 @@ export default function AdvancedSearchDialog({ isOpen, query, filters, onClose, 
     <div
       style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.35)', zIndex: 110, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       onClick={(e) => e.target === e.currentTarget && onClose()}
+      onKeyDown={(e) => e.key === 'Escape' && onClose()}
     >
-      <div style={{ width: 640, maxWidth: '94vw', background: '#fff', borderRadius: 8, boxShadow: '0 18px 44px rgba(15,23,42,0.22)' }}>
-        <div style={{ padding: 16, borderBottom: '1px solid #e5e7eb', fontWeight: 700 }}>Advanced search</div>
+      <div role="dialog" aria-modal="true" aria-labelledby="advanced-search-title" style={{ width: 640, maxWidth: '94vw', background: '#fff', borderRadius: 8, boxShadow: '0 18px 44px rgba(15,23,42,0.22)' }}>
+        <h2 id="advanced-search-title" style={{ padding: 16, margin: 0, borderBottom: '1px solid #e5e7eb', fontSize: 16 }}>Advanced search</h2>
         <div style={{ padding: 16, display: 'grid', gap: 12 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <input placeholder="Owner user id" value={draft.owner || ''} onChange={(e) => setDraft({ ...draft, owner: e.target.value || undefined })} style={inputStyle} />

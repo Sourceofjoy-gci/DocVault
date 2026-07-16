@@ -68,10 +68,11 @@ export default function UploadRequestDialog({ isOpen, folder, onClose }: UploadR
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}
       onClick={(e) => e.target === e.currentTarget && onClose()}
+      onKeyDown={(e) => e.key === 'Escape' && onClose()}
     >
-      <div style={{ width: 560, maxWidth: '92vw', background: '#fff', borderRadius: 8, boxShadow: '0 20px 45px rgba(15,23,42,0.22)', overflow: 'hidden' }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="upload-requests-title" style={{ width: 560, maxWidth: '92vw', background: '#fff', borderRadius: 8, boxShadow: '0 20px 45px rgba(15,23,42,0.22)', overflow: 'hidden' }}>
         <div style={{ padding: '16px 18px', borderBottom: '1px solid #e5e7eb' }}>
-          <div style={{ fontSize: 16, fontWeight: 700, color: '#0f172a' }}>Upload requests</div>
+          <h2 id="upload-requests-title" style={{ fontSize: 16, fontWeight: 700, color: '#0f172a', margin: 0 }}>Upload requests</h2>
           <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>{folder.name}</div>
         </div>
 

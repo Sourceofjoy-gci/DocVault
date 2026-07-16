@@ -1,11 +1,29 @@
 import axios, { AxiosError, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    skipAuthRedirect?: boolean;
+  }
+
+  export interface InternalAxiosRequestConfig {
+    skipAuthRedirect?: boolean;
+  }
+}
+
 const API_URL = (import.meta as { env: { VITE_API_URL?: string } }).env.VITE_API_URL || '';
 
 export const api = axios.create({
   baseURL: API_URL,
   headers: { 'Content-Type': 'application/json' },
 });
+
+type UnauthorizedError = {
+  response?: { status?: number };
+  config?: { skipAuthRedirect?: boolean };
+};
+
+export const shouldRedirectOnUnauthorized = (error: UnauthorizedError) =>
+  error.response?.status === 401 && !error.config?.skipAuthRedirect;
 
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   const token = localStorage.getItem('access_token');
@@ -18,7 +36,7 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 api.interceptors.response.use(
   (response: AxiosResponse) => response,
   (error: AxiosError) => {
-    if (error.response?.status === 401) {
+    if (shouldRedirectOnUnauthorized(error)) {
       localStorage.removeItem('access_token');
       localStorage.removeItem('refresh_token');
       window.location.href = '/login';
@@ -29,9 +47,9 @@ api.interceptors.response.use(
 
 export const authApi = {
   register: (email: string, password: string, displayName: string) =>
-    api.post('/api/v1/auth/register', { email, password, display_name: displayName }),
+    api.post('/api/v1/auth/register', { email, password, display_name: displayName }, { skipAuthRedirect: true }),
   login: (email: string, password: string) =>
-    api.post('/api/v1/auth/login', { email, password }),
+    api.post('/api/v1/auth/login', { email, password }, { skipAuthRedirect: true }),
   refresh: (refreshToken: string) =>
     api.post('/api/v1/auth/refresh', { refresh_token: refreshToken }),
   logout: () => api.post('/api/v1/auth/logout'),

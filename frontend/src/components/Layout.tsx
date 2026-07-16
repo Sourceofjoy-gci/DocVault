@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import SearchBar from './SearchBar';
@@ -35,6 +35,20 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileNavOpen(false);
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [mobileNavOpen]);
 
   const isActive = (path: string) => {
     if (path === '/files') return location.pathname === '/files' || location.pathname.startsWith('/files/');
@@ -47,13 +61,20 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="docuvault-shell">
+      {mobileNavOpen && (
+        <div className="docuvault-nav-backdrop" aria-hidden="true" onClick={() => setMobileNavOpen(false)} />
+      )}
       {/* Sidebar */}
-      <nav className="docuvault-sidebar">
-        <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 24 }}>DocuVault</div>
+      <nav id="primary-navigation" className={`docuvault-sidebar${mobileNavOpen ? ' is-open' : ''}`} aria-label="Primary">
+        <div className="docuvault-sidebar-heading">
+          <span>DocuVault</span>
+          <button type="button" className="docuvault-nav-close" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)}>×</button>
+        </div>
         {navLinks.map((l) => (
           <Link
             key={l.to}
             to={l.to}
+            onClick={() => setMobileNavOpen(false)}
             style={{
               color: isActive(l.to) ? '#60a5fa' : '#94a3b8',
               textDecoration: 'none',
@@ -71,6 +92,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               <Link
                 key={l.to}
                 to={l.to}
+                onClick={() => setMobileNavOpen(false)}
                 style={{
                   color: isActive(l.to) ? '#60a5fa' : '#94a3b8',
                   textDecoration: 'none',
@@ -85,7 +107,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           </div>
         )}
         <div style={{ marginTop: 'auto' }}>
-          <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 4 }}>{user?.email}</div>
+          <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 4, overflowWrap: 'anywhere' }}>{user?.email}</div>
           <button
             onClick={logout}
             style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 12, padding: 0 }}
@@ -98,6 +120,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <main className="docuvault-main">
         {/* Top bar */}
         <header className="docuvault-header">
+          <button
+            type="button"
+            className="docuvault-nav-toggle"
+            aria-label="Open navigation"
+            aria-controls="primary-navigation"
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(true)}
+          >
+            ☰
+          </button>
           <SearchBar onSearch={handleSearch} style={{ flex: 1, maxWidth: 400 }} />
           <NotificationsMenu />
         </header>
