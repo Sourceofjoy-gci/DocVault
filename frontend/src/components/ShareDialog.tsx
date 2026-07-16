@@ -112,11 +112,12 @@ export default function ShareDialog({ isOpen, target, onClose }: ShareDialogProp
         padding: 16,
       }}
       onClick={(event) => event.target === event.currentTarget && onClose()}
+      onKeyDown={(event) => event.key === 'Escape' && onClose()}
     >
-      <div style={{ width: 'min(620px, 100%)', maxHeight: '88vh', overflow: 'auto', background: '#fff', borderRadius: 8, padding: 20, boxShadow: '0 20px 50px rgba(15,23,42,0.25)' }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="share-dialog-title" style={{ width: 'min(620px, 100%)', maxHeight: '88vh', overflow: 'auto', background: '#fff', borderRadius: 8, padding: 20, boxShadow: '0 20px 50px rgba(15,23,42,0.25)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 16, fontWeight: 700 }}>Share {target.type}</div>
+            <h2 id="share-dialog-title" style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>Share {target.type}</h2>
             <div style={{ fontSize: 12, color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{target.name}</div>
           </div>
           <button

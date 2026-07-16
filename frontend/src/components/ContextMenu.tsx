@@ -17,8 +17,13 @@ interface ContextMenuProps {
 
 export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const previousFocus = useRef<HTMLElement | null>(
+    typeof document === 'undefined' ? null : document.activeElement as HTMLElement | null
+  );
 
   useEffect(() => {
+    itemRefs.current.find((item) => item && !item.disabled)?.focus();
     const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     const handleClick = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
@@ -28,8 +33,27 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
     return () => {
       document.removeEventListener('keydown', handleKey);
       document.removeEventListener('mousedown', handleClick);
+      previousFocus.current?.focus();
     };
   }, [onClose]);
+
+  const handleMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const enabledItems = itemRefs.current.filter(
+      (item): item is HTMLButtonElement => Boolean(item && !item.disabled)
+    );
+    if (!enabledItems.length) return;
+
+    const currentIndex = enabledItems.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowDown') nextIndex = (currentIndex + 1) % enabledItems.length;
+    else if (event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + enabledItems.length) % enabledItems.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = enabledItems.length - 1;
+    else return;
+
+    event.preventDefault();
+    enabledItems[nextIndex].focus();
+  };
 
   // Adjust position to keep menu in viewport
   let left = x;
@@ -42,6 +66,9 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
   return (
     <div
       ref={ref}
+      role="menu"
+      aria-label="Actions"
+      onKeyDown={handleMenuKeyDown}
       style={{
         position: 'fixed',
         left,
@@ -63,9 +90,16 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
         }
       `}</style>
       {items.map((item, i) => (
-        <div
+        <button
           key={i}
-          onClick={!item.disabled ? item.onClick : undefined}
+          ref={(element) => { itemRefs.current[i] = element; }}
+          type="button"
+          role="menuitem"
+          disabled={item.disabled}
+          onClick={() => {
+            item.onClick();
+            onClose();
+          }}
           style={{
             padding: '8px 12px',
             fontSize: 13,
@@ -84,7 +118,7 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
         >
           {item.icon && <span style={{ fontSize: 14 }}>{item.icon}</span>}
           {item.label}
-        </div>
+        </button>
       ))}
     </div>
   );

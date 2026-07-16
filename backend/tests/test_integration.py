@@ -114,7 +114,7 @@ async def test_prd_core_document_lifecycle_smoke(client: AsyncClient, db_session
 
     preview = await client.get(f"/api/v1/files/{file_id}/preview", headers=headers)
     assert preview.status_code == 200
-    assert preview.json()["url"].startswith("http://minio.mock/presigned/")
+    assert preview.json()["url"] == f"/api/v1/files/{file_id}/preview/content"
 
     search = await client.get("/api/v1/search", params={"q": "acceptance"}, headers=headers)
     assert search.status_code == 200

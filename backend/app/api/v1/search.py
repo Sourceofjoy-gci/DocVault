@@ -282,16 +282,18 @@ async def search(
                     allowed_records = [record for record in allowed_records if str(record.uploaded_by) == owner]
                 allowed_ids = {str(record.id) for record in allowed_records}
             filtered_results = [result_item for result_item in os_results if result_item.get("id") in allowed_ids]
-            items = [
-                SearchResultItem(
-                    id=r["id"], name=r["name"], mime_type=r["mime_type"],
-                    size_bytes=r["size_bytes"], folder_id=r["folder_id"],
-                    workspace_id=r["workspace_id"], created_at=r["created_at"],
-                    updated_at=r["updated_at"],
-                )
-                for r in filtered_results
-            ]
-            return SearchResponse(items=items, total=len(filtered_results), query=q)
+            if filtered_results:
+                items = [
+                    SearchResultItem(
+                        id=r["id"], name=r["name"], mime_type=r["mime_type"],
+                        size_bytes=r["size_bytes"], folder_id=r["folder_id"],
+                        workspace_id=r["workspace_id"], created_at=r["created_at"],
+                        updated_at=r["updated_at"],
+                    )
+                    for r in filtered_results
+                ]
+                return SearchResponse(items=items, total=len(filtered_results), query=q)
+            logger.info("OpenSearch returned no accessible results; falling back to PostgreSQL")
         except Exception:
             logger.warning("OpenSearch search failed; falling back to PostgreSQL", exc_info=True)
 

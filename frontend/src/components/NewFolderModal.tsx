@@ -10,14 +10,25 @@ export default function NewFolderModal({ isOpen, onClose, onCreate }: NewFolderM
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (isOpen) {
+      previousFocus.current = document.activeElement as HTMLElement | null;
       setName('');
       setLoading(false);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 50);
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') onClose();
+      };
+      document.addEventListener('keydown', handleKeyDown);
+      return () => {
+        window.clearTimeout(focusTimer);
+        document.removeEventListener('keydown', handleKeyDown);
+        previousFocus.current?.focus();
+      };
     }
-  }, [isOpen]);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -40,8 +51,13 @@ export default function NewFolderModal({ isOpen, onClose, onCreate }: NewFolderM
       }}
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="docuvault-modal-card">
-        <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>New Folder</div>
+      <div
+        className="docuvault-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-folder-title"
+      >
+        <h2 id="new-folder-title" style={{ fontSize: 16, fontWeight: 600, margin: '0 0 16px' }}>New Folder</h2>
         <input
           ref={inputRef}
           value={name}

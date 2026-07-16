@@ -108,10 +108,11 @@ export default function MoveDialog({ isOpen, target, workspaces, onClose, onMove
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}
       onClick={(e) => e.target === e.currentTarget && onClose()}
+      onKeyDown={(e) => e.key === 'Escape' && onClose()}
     >
-      <div style={{ width: 420, maxHeight: '72vh', background: '#fff', borderRadius: 8, boxShadow: '0 18px 48px rgba(15,23,42,0.2)', display: 'flex', flexDirection: 'column' }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="move-dialog-title" style={{ width: 420, maxHeight: '72vh', background: '#fff', borderRadius: 8, boxShadow: '0 18px 48px rgba(15,23,42,0.2)', display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '16px 18px', borderBottom: '1px solid #e5e7eb' }}>
-          <div style={{ fontSize: 16, fontWeight: 650 }}>Move {target.type}</div>
+          <h2 id="move-dialog-title" style={{ fontSize: 16, fontWeight: 650, margin: 0 }}>Move {target.type}</h2>
           <div style={{ fontSize: 12, color: '#64748b', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {target.name}
           </div>
