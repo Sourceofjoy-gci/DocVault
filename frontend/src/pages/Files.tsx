@@ -3,13 +3,15 @@ import type { ChangeEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { metadataApi } from '../api/client';
-import type { Folder, FileRecord, MetadataField } from '../types';
+import { useAuth } from '../context/AuthContext';
+import type { Folder, FileRecord, MetadataField, Workspace } from '../types';
 import type { ContextMenuItem } from '../components/ContextMenu';
 import type { UploadProgress } from '../hooks/useFiles';
 import type { SortKey } from '../components/FileList';
 import Breadcrumb from '../components/Breadcrumb';
 import FolderTree from '../components/FolderTree';
 import FileList from '../components/FileList';
+import WorkspaceDirectory from '../components/WorkspaceDirectory';
 import UploadDropzone from '../components/UploadDropzone';
 import Toolbar from '../components/Toolbar';
 import NewFolderModal from '../components/NewFolderModal';
@@ -53,6 +55,7 @@ export default function Files() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const folderUploadInputRef = useRef<HTMLInputElement>(null);
   const isMobileViewport = useMediaQuery('(max-width: 700px)');
+  const { user } = useAuth();
 
   const takeInputFiles = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = Array.from(event.target.files || []);
@@ -71,7 +74,9 @@ export default function Files() {
   const activeContents = currentFolderId ? contents : rootContents;
   const folders: Folder[] = activeContents?.folders || [];
   const files: FileRecord[] = activeContents?.files || [];
+  const rootFolders: Folder[] = rootContents?.folders || [];
   const activeWorkspaceId = currentFolder?.workspace_id || workspaces[0]?.id || '';
+  const isSystemAdmin = user?.role === 'admin' || user?.role_slugs?.includes('system_administrator') || user?.permissions?.includes('settings.manage');
 
   // ─── UI State ───────────────────────────────────────────────────────────────
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -147,6 +152,15 @@ export default function Files() {
   const handleFileClick = useCallback((file: FileRecord) => {
     setPreviewFile(file);
   }, []);
+
+  const handleOpenWorkspace = useCallback((workspace: Workspace) => {
+    const firstRoot = rootFolders.find((folder) => folder.workspace_id === workspace.id);
+    if (firstRoot) {
+      navigate(`/files/${firstRoot.id}`);
+      return;
+    }
+    toast('This workspace has no active root folders yet');
+  }, [navigate, rootFolders]);
 
   const handleToggleStar = useCallback(async (file: FileRecord, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -407,6 +421,7 @@ export default function Files() {
           workspaces={workspaces}
           onFolderClick={handleFolderClick}
           currentFolderId={currentFolderId}
+          isAdminView={isSystemAdmin}
         />
       </aside>
 
@@ -419,43 +434,55 @@ export default function Files() {
           />
         )}
 
-        <Toolbar
-          viewMode={viewMode}
-          onViewModeChange={setViewMode}
-          sort={sortKey}
-          onSortChange={setSortKey}
-          onNewFolder={() => setShowNewFolderModal(true)}
-          onUpload={() => uploadInputRef.current?.click()}
-          onCameraCapture={() => cameraInputRef.current?.click()}
-          onFolderUpload={() => folderUploadInputRef.current?.click()}
-          uploadDisabled={!currentFolderId && !activeWorkspaceId}
-          selectedCount={selected.size}
-          onBulkDelete={handleBulkDelete}
-          onBulkDownload={handleBulkDownload}
-          onClearSelection={() => setSelected(new Set())}
-        />
-
-        <UploadDropzone onDrop={handleUploadDrop} uploadProgress={uploadProgress} onRetry={handleRetryUpload}>
-          {(currentFolderId ? isLoading : isRootLoading) ? (
-            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
-              Loading...
-            </div>
-          ) : (
-            <FileList
-              folders={folders}
-              files={files}
+        {isSystemAdmin && !currentFolderId ? (
+          <WorkspaceDirectory
+            workspaces={workspaces}
+            rootFolders={rootFolders}
+            isLoading={isRootLoading}
+            onOpenWorkspace={handleOpenWorkspace}
+            onOpenFolder={handleFolderClick}
+          />
+        ) : (
+          <>
+            <Toolbar
               viewMode={viewMode}
-              selected={selected}
-              onSelect={setSelected}
-              onFolderClick={handleFolderClick}
-              onFileClick={handleFileClick}
-              onToggleStar={handleToggleStar}
-              onContextMenu={handleContextMenu}
-              sortKey={sortKey}
+              onViewModeChange={setViewMode}
+              sort={sortKey}
               onSortChange={setSortKey}
+              onNewFolder={() => setShowNewFolderModal(true)}
+              onUpload={() => uploadInputRef.current?.click()}
+              onCameraCapture={() => cameraInputRef.current?.click()}
+              onFolderUpload={() => folderUploadInputRef.current?.click()}
+              uploadDisabled={!currentFolderId && !activeWorkspaceId}
+              selectedCount={selected.size}
+              onBulkDelete={handleBulkDelete}
+              onBulkDownload={handleBulkDownload}
+              onClearSelection={() => setSelected(new Set())}
             />
-          )}
-        </UploadDropzone>
+
+            <UploadDropzone onDrop={handleUploadDrop} uploadProgress={uploadProgress} onRetry={handleRetryUpload}>
+              {(currentFolderId ? isLoading : isRootLoading) ? (
+                <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
+                  Loading...
+                </div>
+              ) : (
+                <FileList
+                  folders={folders}
+                  files={files}
+                  viewMode={viewMode}
+                  selected={selected}
+                  onSelect={setSelected}
+                  onFolderClick={handleFolderClick}
+                  onFileClick={handleFileClick}
+                  onToggleStar={handleToggleStar}
+                  onContextMenu={handleContextMenu}
+                  sortKey={sortKey}
+                  onSortChange={setSortKey}
+                />
+              )}
+            </UploadDropzone>
+          </>
+        )}
       </div>
 
       {previewFile && (

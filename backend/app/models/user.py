@@ -18,6 +18,7 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(50), default="editor")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), default=datetime.datetime.utcnow
     )

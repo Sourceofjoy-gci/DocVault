@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_role
+from app.api.deps import get_db, require_records_administrator
 import app.models as models
 from app.tasks.imports import run_import_job
 
@@ -57,7 +57,7 @@ async def ensure_workspace(db: AsyncSession, workspace_id: uuid.UUID):
 async def create_import_job(
     data: ImportJobCreate,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     await ensure_workspace(db, data.workspace_id)
     job = models.ImportExportJob(
@@ -82,7 +82,7 @@ async def create_import_job(
 async def get_import_job(
     job_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     result = await db.execute(select(models.ImportExportJob).where(models.ImportExportJob.id == job_id, models.ImportExportJob.job_type == "import"))
     job = result.scalar_one_or_none()

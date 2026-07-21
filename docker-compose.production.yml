@@ -1,0 +1,300 @@
+services:
+  postgres:
+    profiles: [bundled-nonproduction]
+    ports: !reset []
+
+  minio:
+    profiles: [bundled-nonproduction]
+    ports: !reset []
+
+  redis:
+    profiles: [bundled-nonproduction]
+    ports: !reset []
+
+  opensearch:
+    profiles: [bundled-nonproduction]
+    ports: !reset []
+
+  production-preflight:
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+    command: ["python", "-m", "app.production_preflight"]
+    environment:
+      APP_ENV: production
+    secrets: &production_credential_secrets
+      - database_url
+      - redis_url
+      - minio_runtime_password
+      - opensearch_runtime_password
+      - jwt_signing_key
+    restart: "no"
+    networks: [application]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+
+  api:
+    ports: !reset []
+    networks: [application, egress]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 1G}
+        reservations: {cpus: "0.25", memory: 256M}
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+    environment: &production_backend_environment
+      APP_ENV: production
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:?Set ALLOWED_HOSTS to the public application hosts}
+      DATABASE_URL: !reset null
+      DATABASE_URL_FILE: /run/secrets/database_url
+      REDIS_URL: !reset null
+      REDIS_URL_FILE: /run/secrets/redis_url
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:?Set the HTTPS object storage endpoint}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?Inject the least-privileged object storage access key}
+      MINIO_SECRET_KEY: !reset null
+      MINIO_SECRET_KEY_FILE: /run/secrets/minio_runtime_password
+      MINIO_BUCKET: ${MINIO_BUCKET:?Set the production object storage bucket}
+      OPENSEARCH_ENDPOINT: ${OPENSEARCH_ENDPOINT:?Set the HTTPS OpenSearch endpoint}
+      OPENSEARCH_USERNAME: ${OPENSEARCH_USERNAME:?Inject the least-privileged OpenSearch user}
+      OPENSEARCH_PASSWORD_FILE: /run/secrets/opensearch_runtime_password
+      JWT_SECRET_KEY: !reset null
+      JWT_SECRET_KEY_FILE: /run/secrets/jwt_signing_key
+      JWT_ALGORITHM: ${JWT_ALGORITHM:?Set the approved JWT signing algorithm}
+      JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:?Set the production token lifetime}
+      PUBLIC_REGISTRATION_ENABLED: "false"
+      PUBLIC_REGISTRATION_ROLE: viewer
+      ABUSE_LIMITS_ENABLED: "true"
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:?Set trusted proxy network CIDRs for client address derivation}
+      MALWARE_SCAN_REQUIRED: "true"
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: "3310"
+      CLAMAV_TIMEOUT_SECONDS: ${CLAMAV_TIMEOUT_SECONDS:-30}
+      CLAMAV_MAX_STREAM_BYTES: ${CLAMAV_MAX_STREAM_BYTES:-115343360}
+    secrets: &application_secrets
+      - database_url
+      - redis_url
+      - minio_runtime_password
+      - opensearch_runtime_password
+      - jwt_signing_key
+    depends_on: !override
+      production-preflight:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
+
+  celery:
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+    environment:
+      <<: *production_backend_environment
+      DATABASE_URL: !reset null
+      REDIS_URL: !reset null
+      MINIO_SECRET_KEY: !reset null
+      JWT_SECRET_KEY: !reset null
+    secrets: *application_secrets
+    depends_on: !override
+      production-preflight:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
+    networks: [application, egress]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 1G}
+        reservations: {cpus: "0.25", memory: 256M}
+
+  celery-beat:
+    image: ${DOCUVAULT_BACKEND_REF:?Set DOCUVAULT_BACKEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+    environment:
+      <<: *production_backend_environment
+      DATABASE_URL: !reset null
+      REDIS_URL: !reset null
+      MINIO_SECRET_KEY: !reset null
+      JWT_SECRET_KEY: !reset null
+    secrets: *application_secrets
+    depends_on: !override
+      production-preflight:
+        condition: service_completed_successfully
+    networks: [application, egress]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+        reservations: {cpus: "0.1", memory: 128M}
+
+  clamav:
+    image: ${CLAMAV_IMAGE_REF:?Set CLAMAV_IMAGE_REF to an immutable ClamAV image digest}
+    pull_policy: always
+    networks: [application]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    tmpfs: [/tmp]
+    volumes:
+      - clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdscan", "--ping", "1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 2m
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 2G}
+        reservations: {cpus: "0.25", memory: 512M}
+
+  frontend:
+    image: ${DOCUVAULT_FRONTEND_REF:?Set DOCUVAULT_FRONTEND_REF to an immutable registry digest}
+    build: !reset null
+    pull_policy: always
+    ports: !reset []
+    networks: [edge, application]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx:uid=101,gid=101,mode=0750
+      - /var/run:uid=101,gid=101,mode=0750
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+        reservations: {cpus: "0.10", memory: 64M}
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=docuvault-edge
+      - traefik.http.routers.docuvault.rule=Host(`${PUBLIC_HOST:?Set PUBLIC_HOST to the approved public hostname}`)
+      - traefik.http.routers.docuvault.entrypoints=websecure
+      - traefik.http.routers.docuvault.tls=true
+      - traefik.http.routers.docuvault.tls.certresolver=letsencrypt
+      - traefik.http.services.docuvault.loadbalancer.server.port=8080
+
+  traefik:
+    ports: !override
+      - target: 80
+        published: "80"
+        protocol: tcp
+        mode: host
+      - target: 443
+        published: "443"
+        protocol: tcp
+        mode: host
+    networks: [edge, docker-control]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    tmpfs: [/tmp]
+    command:
+      - --api.dashboard=false
+      - --providers.docker=true
+      - --providers.docker.endpoint=tcp://docker-socket-proxy:2375
+      - --providers.docker.exposedbydefault=false
+      - --providers.file.filename=/etc/traefik/dynamic.yml
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entryPoint.to=websecure
+      - --entrypoints.web.http.redirections.entryPoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.forwardedHeaders.insecure=false
+      - --entrypoints.websecure.http.tls.options=modern@file
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Set ACME_EMAIL for certificate expiry notices}
+      - --certificatesresolvers.letsencrypt.acme.storage=/acme/acme.json
+      - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+    volumes: !override
+      - ./traefik-production.yml:/etc/traefik/dynamic.yml:ro
+      - traefik_acme:/acme
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+        reservations: {cpus: "0.10", memory: 64M}
+
+  docker-socket-proxy:
+    image: ${DOCKER_SOCKET_PROXY_IMAGE_REF:?Set DOCKER_SOCKET_PROXY_IMAGE_REF to an immutable socket-proxy image digest}
+    pull_policy: always
+    environment:
+      CONTAINERS: "1"
+      SERVICES: "1"
+      NETWORKS: "1"
+      TASKS: "1"
+      INFO: "1"
+      VERSION: "1"
+      POST: "0"
+    networks: [docker-control]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/run, /tmp]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 64M}
+        reservations: {cpus: "0.05", memory: 16M}
+
+  grafana:
+    profiles: [bundled-nonproduction]
+    ports: !reset []
+
+  keycloak:
+    profiles: [bundled-nonproduction]
+    ports: !reset []
+
+  prometheus:
+    profiles: [bundled-nonproduction]
+    ports: !reset []
+
+secrets:
+  database_url:
+    file: ${DATABASE_URL_FILE:?Set DATABASE_URL_FILE to the TLS database DSN file}
+  redis_url:
+    file: ${REDIS_URL_FILE:?Set REDIS_URL_FILE to the TLS Redis DSN file}
+  minio_runtime_password:
+    file: ${MINIO_SECRET_KEY_FILE:?Set MINIO_SECRET_KEY_FILE to the MinIO runtime password file}
+  opensearch_runtime_password:
+    file: ${OPENSEARCH_PASSWORD_FILE:?Set OPENSEARCH_PASSWORD_FILE to the OpenSearch runtime password file}
+  jwt_signing_key:
+    file: ${JWT_SECRET_KEY_FILE:?Set JWT_SECRET_KEY_FILE to the JWT signing key file}
+
+networks:
+  edge:
+    name: docuvault-edge
+  application:
+    internal: true
+  data:
+    internal: true
+  observability:
+    internal: true
+  egress:
+  docker-control:
+    internal: true
+
+volumes:
+  traefik_acme:
+  clamav_data:

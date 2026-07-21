@@ -6,6 +6,9 @@ from fastapi import FastAPI
 from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 from sqlalchemy import text
 from starlette.responses import Response
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from app.config import settings
+from app.services.abuse_limits import AbuseLimitMiddleware
 
 
 @asynccontextmanager
@@ -19,6 +22,12 @@ app = FastAPI(
     title="DocuVault API",
     version="0.1.0",
     lifespan=lifespan,
+)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+app.add_middleware(
+    AbuseLimitMiddleware,
+    enabled=settings.ABUSE_LIMITS_ENABLED,
+    trusted_proxy_cidrs=settings.TRUSTED_PROXY_CIDRS,
 )
 
 from app.api.v1 import router as api_v1_router
@@ -63,15 +72,15 @@ async def ready():
         async with async_session_maker() as db:
             await db.execute(text("SELECT 1"))
         checks["db"] = "ok"
-    except Exception as e:
-        checks["db"] = str(e)
+    except Exception:
+        checks["db"] = "unavailable"
     # MinIO check
     try:
         client = get_minio_client()
         client.head_bucket(Bucket=settings.MINIO_BUCKET)
         checks["minio"] = "ok"
-    except Exception as e:
-        checks["minio"] = str(e)
+    except Exception:
+        checks["minio"] = "unavailable"
     all_ok = checks["db"] == "ok" and checks["minio"] == "ok"
     return {"status": "ready" if all_ok else "degraded", "checks": checks}
 

@@ -1,0 +1,14 @@
+licenses:
+  - id: OFL-1.1
+    paths:
+      - frontend/package-lock.json
+    statement: SIL Open Font License 1.1 is approved for the bundled Geist font.
+  - id: BlueOak-1.0.0
+    paths:
+      - frontend/package-lock.json
+    statement: Blue Oak Model License 1.0.0 is an approved permissive dependency license.
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - docker-socket-proxy/Dockerfile
+    statement: The proxy requires root to read the host-owned Docker socket; production limits it to a read-only socket, GET-only API operations, an internal network, no capabilities, no-new-privileges, and a read-only filesystem.

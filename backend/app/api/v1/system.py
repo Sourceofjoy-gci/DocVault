@@ -27,23 +27,23 @@ async def check_database(db: AsyncSession):
     try:
         await db.execute(text("SELECT 1"))
         return ok("Database connection succeeded")
-    except Exception as exc:
-        return error(str(exc))
+    except Exception:
+        return error("Database is unavailable")
 
 
 def check_minio():
     try:
         client = boto3.client(
             "s3",
-            endpoint_url=f"http://{settings.MINIO_ENDPOINT}",
+            endpoint_url=settings.MINIO_ENDPOINT if settings.MINIO_ENDPOINT.startswith(("http://", "https://")) else f"http://{settings.MINIO_ENDPOINT}",
             aws_access_key_id=settings.MINIO_ACCESS_KEY,
             aws_secret_access_key=settings.MINIO_SECRET_KEY,
             config=Config(signature_version="s3v4", connect_timeout=1, read_timeout=1, retries={"max_attempts": 1}),
         )
         client.head_bucket(Bucket=settings.MINIO_BUCKET)
         return ok("MinIO bucket is reachable", bucket=settings.MINIO_BUCKET)
-    except Exception as exc:
-        return error(str(exc), bucket=settings.MINIO_BUCKET)
+    except Exception:
+        return error("Object storage is unavailable", bucket=settings.MINIO_BUCKET)
 
 
 def check_redis():
@@ -52,8 +52,8 @@ def check_redis():
         client.ping()
         client.close()
         return ok("Redis broker is reachable")
-    except Exception as exc:
-        return error(str(exc))
+    except Exception:
+        return error("Redis is unavailable")
 
 
 def check_celery(redis_check):
@@ -64,15 +64,15 @@ def check_celery(redis_check):
 
 async def check_opensearch():
     try:
-        from opensearchpy import AsyncOpenSearch
-    except Exception as exc:
-        return {"status": "degraded", "message": f"OpenSearch client is unavailable: {exc}", "details": {}}
-    client = AsyncOpenSearch(hosts=[f"http://{settings.OPENSEARCH_ENDPOINT}"], request_timeout=1, max_retries=0)
+        from app.core.opensearch import get_opensearch_client
+    except Exception:
+        return {"status": "degraded", "message": "OpenSearch client is unavailable", "details": {}}
+    client = get_opensearch_client(request_timeout=1, max_retries=0)
     try:
         health = await client.cluster.health()
         return ok("OpenSearch cluster is reachable", cluster_status=health.get("status"))
-    except Exception as exc:
-        return error(str(exc))
+    except Exception:
+        return error("OpenSearch is unavailable")
     finally:
         await client.close()
 
@@ -84,8 +84,8 @@ def check_migrations():
         if not revisions:
             return {"status": "degraded", "message": "No Alembic revisions found", "details": {"revision_count": 0}}
         return ok("Alembic revisions are present", revision_count=len(revisions), latest_revision=revisions[-1])
-    except Exception as exc:
-        return error(str(exc))
+    except Exception:
+        return error("Migration status is unavailable")
 
 
 @router.get("/health")

@@ -1,0 +1,12 @@
+*
+!alembic.ini
+!alembic
+!alembic/**
+!app
+!app/**
+!requirements-runtime.lock
+**/__pycache__/
+**/*.py[cod]
+.env*
+tests/
+artifacts/

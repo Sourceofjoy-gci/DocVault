@@ -1,15 +1,25 @@
 """OpenSearch client for full-text search indexing and querying."""
 
-from opensearchpy import OpenSearch, AsyncOpenSearch
+from typing import Any
+
+from opensearchpy import AsyncOpenSearch
+
 from app.config import settings
 
 
-def get_opensearch_client() -> AsyncOpenSearch:
+def get_opensearch_client(**client_options: Any) -> AsyncOpenSearch:
     """Return an async OpenSearch client."""
+    endpoint = settings.OPENSEARCH_ENDPOINT
+    if not endpoint.startswith(("http://", "https://")):
+        endpoint = f"http://{endpoint}"
+    secure = endpoint.startswith("https://")
     return AsyncOpenSearch(
-        hosts=[f"http://{settings.OPENSEARCH_ENDPOINT}"],
-        use_ssl=False,
-        verify_certs=False,
+        hosts=[endpoint],
+        http_auth=(settings.OPENSEARCH_USERNAME, settings.OPENSEARCH_PASSWORD)
+        if settings.OPENSEARCH_USERNAME else None,
+        use_ssl=secure,
+        verify_certs=secure,
+        **client_options,
     )
 
 

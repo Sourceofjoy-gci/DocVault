@@ -33,6 +33,8 @@ from app.api.v1.imports import router as imports_router
 from app.api.v1.exports import router as exports_router
 from app.api.v1.sync import router as sync_router
 from app.api.v1.backups import router as backups_router
+from app.api.v1.estate_files import router as estate_files_router
+from app.api.v1.rbac import router as rbac_router
 
 router = APIRouter()
 router.include_router(auth_router)
@@ -66,3 +68,5 @@ router.include_router(imports_router)
 router.include_router(exports_router)
 router.include_router(sync_router)
 router.include_router(backups_router)
+router.include_router(estate_files_router)
+router.include_router(rbac_router)

@@ -5,6 +5,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.models import User
+from app.services import rbac
 
 
 async def auth_headers(client: AsyncClient, db_session, email: str, role: str = "editor") -> dict:
@@ -15,11 +16,15 @@ async def auth_headers(client: AsyncClient, db_session, email: str, role: str = 
     result = await db_session.execute(select(User).where(User.email == email))
     user = result.scalar_one()
     user.role = role
+    if role == "admin":
+        await rbac.assign_role_to_user(
+            db_session, target_user_id=user.id, role_slug="master", assigned_by=user.id
+        )
     await db_session.commit()
     db_session.expire_all()
     login = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": "password123"},
+        json={"email": email, "password": "password123"},
     )
     return {"Authorization": f"Bearer {login.json()['access_token']}"}
 

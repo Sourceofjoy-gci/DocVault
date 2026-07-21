@@ -1,11 +1,12 @@
 """Resumable upload session endpoints."""
 
 import io
+import logging
 import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,9 +16,11 @@ from app.core.storage import get_bucket, get_minio_client
 from app.models import FileRecord, FileVersion, Folder, MetadataValue, UploadSession, User
 from app.services.metadata import validate_metadata_payload
 from app.services.permissions import require_permission
+from app.services.storage_quota import ensure_storage_quota
 from app.tasks.files import task_index_file, task_virus_scan
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
+logger = logging.getLogger(__name__)
 
 
 class CreateUploadSession(BaseModel):
@@ -25,8 +28,8 @@ class CreateUploadSession(BaseModel):
     mime_type: str = "application/octet-stream"
     size_bytes: int = Field(gt=0)
     folder_id: uuid.UUID
-    total_chunks: int = Field(gt=0)
-    chunk_size: int = Field(gt=0)
+    total_chunks: int = Field(gt=0, le=1000)
+    chunk_size: int = Field(gt=0, le=MAX_FILE_SIZE)
     metadata_values: dict[str, object] | None = None
 
     @field_validator("file_name")
@@ -36,6 +39,14 @@ class CreateUploadSession(BaseModel):
         if not name:
             raise ValueError("File name cannot be empty")
         return name
+
+    @model_validator(mode="after")
+    def validate_geometry(self):
+        minimum_size = (self.total_chunks - 1) * self.chunk_size + 1
+        maximum_size = self.total_chunks * self.chunk_size
+        if not minimum_size <= self.size_bytes <= maximum_size:
+            raise ValueError("Declared size is inconsistent with chunk geometry")
+        return self
 
 
 class UploadSessionResponse(BaseModel):
@@ -99,8 +110,11 @@ def file_response(file_record: FileRecord) -> FileResponse:
     )
 
 
-async def get_session_or_404(db: AsyncSession, session_id: uuid.UUID) -> UploadSession:
-    result = await db.execute(select(UploadSession).where(UploadSession.id == session_id))
+async def get_session_or_404(db: AsyncSession, session_id: uuid.UUID, *, for_update: bool = False) -> UploadSession:
+    query = select(UploadSession).where(UploadSession.id == session_id)
+    if for_update:
+        query = query.with_for_update()
+    result = await db.execute(query)
     upload_session = result.scalar_one_or_none()
     if not upload_session:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Upload session not found")
@@ -162,6 +176,7 @@ async def create_upload_session(
     await require_permission(db, user, "folder", folder.id, "contributor")
     metadata_values = data.metadata_values or {}
     await validate_metadata_payload(db, folder.workspace_id, metadata_values)
+    await ensure_storage_quota(db, folder.workspace_id, data.size_bytes)
 
     upload_session = UploadSession(
         file_name=data.file_name,
@@ -202,16 +217,22 @@ async def upload_chunk(
     user: User = Depends(get_current_active_user),
 ):
     """Upload or replace one chunk in a resumable upload session."""
-    upload_session = await get_session_or_404(db, session_id)
+    upload_session = await get_session_or_404(db, session_id, for_update=True)
     await require_session_owner_or_folder_contributor(db, user, upload_session)
     if upload_session.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "Upload session is not active")
+
     if chunk_index < 0 or chunk_index >= upload_session.total_chunks:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Chunk index is outside the upload session range")
 
     contents = await chunk.read()
-    if len(contents) > upload_session.chunk_size:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Chunk exceeds configured chunk size")
+    expected_size = (
+        upload_session.chunk_size
+        if chunk_index < upload_session.total_chunks - 1
+        else upload_session.size_bytes - ((upload_session.total_chunks - 1) * upload_session.chunk_size)
+    )
+    if len(contents) != expected_size:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Chunk size does not match upload geometry")
 
     client = get_minio_client()
     client.put_object(
@@ -237,7 +258,7 @@ async def complete_upload_session(
     user: User = Depends(get_current_active_user),
 ):
     """Assemble uploaded chunks into a normal file record and version."""
-    upload_session = await get_session_or_404(db, session_id)
+    upload_session = await get_session_or_404(db, session_id, for_update=True)
     await require_session_owner_or_folder_contributor(db, user, upload_session)
     if upload_session.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "Upload session is not active")
@@ -307,11 +328,11 @@ async def complete_upload_session(
     try:
         task_virus_scan.delay(str(version.id))
     except Exception:
-        pass
+        logger.exception("Failed to queue mandatory malware scan for file_version_id=%s", version.id)
     try:
         task_index_file.delay(str(version.id))
     except Exception:
-        pass
+        logger.exception("Failed to queue indexing for file_version_id=%s", version.id)
 
     return CompleteUploadResponse(
         session=session_response(upload_session),

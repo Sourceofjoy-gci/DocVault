@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_role
+from app.api.deps import get_db, require_records_administrator
 from app.config import settings
 import app.models as models
 from app.tasks.backups import run_backup_job, run_restore_job
@@ -95,7 +95,7 @@ async def get_backup_job_or_404(db: AsyncSession, job_id: uuid.UUID):
 async def create_backup_job(
     data: BackupJobCreate,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     manifest = await build_backup_manifest(db, data.include_minio)
     job = models.BackupJob(
@@ -119,7 +119,7 @@ async def create_backup_job(
 @router.get("/jobs", response_model=list[BackupJobResponse])
 async def list_backup_jobs(
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     result = await db.execute(select(models.BackupJob).order_by(desc(models.BackupJob.created_at)))
     return [backup_response(job) for job in result.scalars().all()]
@@ -129,7 +129,7 @@ async def list_backup_jobs(
 async def get_backup_job(
     job_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     return backup_response(await get_backup_job_or_404(db, job_id))
 
@@ -139,7 +139,7 @@ async def restore_backup(
     job_id: uuid.UUID,
     data: RestoreCreate,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin")),
+    user=Depends(require_records_administrator),
 ):
     source = await get_backup_job_or_404(db, job_id)
     if source.operation != "backup":

@@ -53,7 +53,7 @@ These credentials are for local development only:
 
 | Account | Credentials |
 | --- | --- |
-| DocuVault admin | `admin@example.com` / `admin123` |
+| DocuVault admin | No default credential; use the audited one-time bootstrap procedure and force password replacement on first login. |
 | MinIO console | `docuvault` / `docuvaultsecret` |
 | Grafana | `admin` / `admin` |
 | Keycloak, optional | `admin` / `admin123` |
@@ -75,11 +75,11 @@ After login, the application opens the protected DocuVault shell and routes you 
 2. Enter email, password, and display name.
 3. Submit the form.
 
-The backend creates the user account and returns the user profile. API clients should call the login endpoint after registration to receive access and refresh tokens. If the browser registration flow does not place you directly into My Files, go to `/login` and sign in with the newly created account.
+The backend creates the user account and returns the user profile. API clients should call the login endpoint after registration to receive an access token; the response also sets the refresh token as a browser cookie. If the browser registration flow does not place you directly into My Files, go to `/login` and sign in with the newly created account.
 
 ### 4.5 Logout
 
-Use the Logout button at the bottom of the left sidebar. The frontend clears local access and refresh tokens and returns to the login screen.
+Use the Logout button at the bottom of the left sidebar. The backend revokes the refresh session and expires its cookie, while the frontend clears the in-memory access token and returns to the login screen.
 
 ## 5. Main Navigation
 
@@ -725,7 +725,7 @@ The backend accepts two token styles:
 - JWT access tokens issued by login and refresh endpoints.
 - API tokens that start with `dv_`.
 
-The frontend stores `access_token` and `refresh_token` in local storage and attaches the access token as a bearer token. If an API call returns 401, the frontend clears tokens and returns to `/login`.
+The frontend keeps the short-lived access token in memory and attaches it as a bearer token. The refresh token is held in an `HttpOnly`, `SameSite=Strict` cookie scoped to `/api/v1/auth`; it is also marked `Secure` in staging and production. Page reloads restore a session through the refresh endpoint, which rotates the refresh token and returns a new access token. A 401 from a protected API call clears the in-memory access token and returns the browser to `/login`; expected 401 responses from login, refresh, and password-change requests remain on their current authentication screen so that the UI can show the error.
 
 API clients should send:
 
@@ -1027,8 +1027,8 @@ Base path: `/api/v1/auth`
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/register` | Create a user |
-| POST | `/login` | Issue access and refresh tokens |
-| POST | `/refresh` | Refresh tokens |
+| POST | `/login` | Issue an access token and set the refresh-token cookie |
+| POST | `/refresh` | Rotate the refresh-token cookie and issue a new access token |
 | GET | `/me` | Get current user |
 | POST | `/logout` | Logout |
 
@@ -1212,7 +1212,7 @@ sequenceDiagram
     Frontend->>API: POST /api/v1/auth/login
     API->>Database: Find user and verify password hash
     Database-->>API: User record
-    API-->>Frontend: Access token and refresh token
+    API-->>Frontend: Access token + HttpOnly refresh cookie
     Frontend->>API: GET /api/v1/auth/me
     API-->>Frontend: Current user profile
     Frontend-->>User: Opens protected application shell
@@ -1409,10 +1409,10 @@ Check:
 
 ### 18.2 User Is Sent Back to Login
 
-The frontend redirects to `/login` when an API call returns 401. Common causes:
+The frontend redirects to `/login` when a protected API call returns 401. Authentication-form 401 responses are displayed on the current login or password-change screen instead. Common causes of a protected-request redirect include:
 
 - Expired access token.
-- Invalid or missing token in local storage.
+- Invalid or missing in-memory access token.
 - Backend JWT secret changed.
 - API token revoked or expired.
 

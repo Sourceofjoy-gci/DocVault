@@ -8,7 +8,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy import select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_current_active_user
+from app.api.deps import get_db, get_current_active_user, is_records_administrator
 from app.models import User, Workspace, MetadataField, MetadataValue, FileRecord, Folder
 from app.services.permissions import require_permission
 from app.services.metadata import validate_metadata_value
@@ -118,7 +118,7 @@ async def create_metadata_field(
         if not ws_result.scalar_one_or_none():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found")
         await require_permission(db, user, "workspace", data.workspace_id, "manager")
-    elif user.role != "admin":
+    elif not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admin can create global metadata fields")
     field = MetadataField(
         name=data.name,
@@ -179,7 +179,7 @@ async def update_metadata_field(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Metadata field not found")
     if field.workspace_id:
         await require_permission(db, user, "workspace", field.workspace_id, "manager")
-    elif user.role != "admin":
+    elif not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admin can update global metadata fields")
     if data.name is not None:
         field.name = data.name
@@ -213,7 +213,7 @@ async def delete_metadata_field(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Metadata field not found")
     if field.workspace_id:
         await require_permission(db, user, "workspace", field.workspace_id, "manager")
-    elif user.role != "admin":
+    elif not await is_records_administrator(db, user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admin can delete global metadata fields")
     # Delete associated values first
     values_result = await db.execute(

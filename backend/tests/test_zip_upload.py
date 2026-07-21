@@ -15,7 +15,7 @@ async def get_auth_headers(client: AsyncClient, email: str, password: str = "pas
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": password},
+        json={"email": email, "password": password},
     )
     return {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
 
@@ -142,3 +142,20 @@ async def test_zip_upload_rejects_path_traversal(client: AsyncClient, mock_minio
 
     assert response.status_code == 400
     assert "unsafe" in response.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_zip_upload_rejects_blocked_extracted_file_type(client: AsyncClient, mock_minio):
+    headers = await get_auth_headers(client, "zip-blocked-type@test.com")
+    ws_id = await create_workspace(client, headers)
+    folder_id = await create_folder(client, headers, ws_id)
+    zip_bytes = build_zip({"payload.exe": b"MZ harmless fixture"})
+
+    response = await client.post(
+        "/api/v1/files/upload",
+        files={"file": ("blocked.zip", io.BytesIO(zip_bytes), "application/zip")},
+        data={"folder_id": folder_id, "zip_mode": "extract"},
+        headers=headers,
+    )
+
+    assert response.status_code == 415

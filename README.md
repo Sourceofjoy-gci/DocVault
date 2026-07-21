@@ -20,7 +20,7 @@ docker compose up -d --wait
 
 ## Default Credentials (Local Dev)
 
-- Admin: admin@example.com / admin123
+- No default administrator credential is installed. Production uses the audited one-time bootstrap procedure in `docs/production-readiness/identity-session-policy.md`.
 - MinIO Console: docuvault / docuvaultsecret
 - Grafana: admin / admin
 - Keycloak: admin / admin123 (if enabled)

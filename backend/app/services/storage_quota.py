@@ -12,8 +12,13 @@ import app.models as models
 
 
 async def calculate_usage(db: AsyncSession, workspace_id: uuid.UUID | None = None) -> tuple[int, int]:
-    query = select(func.coalesce(func.sum(models.FileRecord.size_bytes), 0), func.count(models.FileRecord.id)).where(
-        models.FileRecord.is_deleted == False  # noqa: E712
+    query = (
+        select(
+            func.coalesce(func.sum(models.FileVersion.size_bytes), 0),
+            func.count(func.distinct(models.FileRecord.id)),
+        )
+        .join(models.FileRecord, models.FileRecord.id == models.FileVersion.file_id)
+        .where(models.FileRecord.is_deleted == False)  # noqa: E712
     )
     if workspace_id:
         query = query.join(models.Folder, models.Folder.id == models.FileRecord.folder_id).where(
@@ -21,7 +26,16 @@ async def calculate_usage(db: AsyncSession, workspace_id: uuid.UUID | None = Non
         )
     result = await db.execute(query)
     total, count = result.one()
-    return int(total or 0), int(count or 0)
+    reservation_query = select(func.coalesce(func.sum(models.UploadSession.size_bytes), 0)).where(
+        models.UploadSession.status == "active"
+    )
+    if workspace_id:
+        reservation_query = reservation_query.join(
+            models.Folder, models.Folder.id == models.UploadSession.folder_id
+        ).where(models.Folder.workspace_id == workspace_id)
+    reservation_result = await db.execute(reservation_query)
+    reserved = reservation_result.scalar_one()
+    return int(total or 0) + int(reserved or 0), int(count or 0)
 
 
 async def get_applicable_quotas(db: AsyncSession, workspace_id: uuid.UUID | None = None):
@@ -41,7 +55,12 @@ def or_compat(*conditions):
 
 
 async def ensure_storage_quota(db: AsyncSession, workspace_id: uuid.UUID, added_bytes: int) -> None:
-    quotas = await get_applicable_quotas(db, workspace_id)
+    conditions = [and_(models.StorageQuota.scope_type == "global", models.StorageQuota.scope_id.is_(None))]
+    conditions.append(and_(models.StorageQuota.scope_type == "workspace", models.StorageQuota.scope_id == workspace_id))
+    result = await db.execute(
+        select(models.StorageQuota).where(or_compat(*conditions)).with_for_update()
+    )
+    quotas = result.scalars().all()
     if not quotas:
         return
     global_usage, _ = await calculate_usage(db, None)

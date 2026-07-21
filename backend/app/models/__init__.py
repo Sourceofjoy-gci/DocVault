@@ -38,6 +38,9 @@ from app.models.import_export_job import ImportExportJob
 from app.models.sync_device import SyncDevice
 from app.models.sync_event import SyncEvent
 from app.models.backup_job import BackupJob
+from app.models.estate_file import EstateFile
+from app.models.rbac import Role, Permission, RolePermission, UserRole, UserAccessScope
+from app.models.refresh_session import RefreshSession
 
 __all__ = [
     "Base",
@@ -74,4 +77,11 @@ __all__ = [
     "SyncDevice",
     "SyncEvent",
     "BackupJob",
+    "EstateFile",
+    "Role",
+    "Permission",
+    "RolePermission",
+    "UserRole",
+    "UserAccessScope",
+    "RefreshSession",
 ]

@@ -26,7 +26,7 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
-def decode_access_token(token: str) -> dict | None:
+def _decode_token(token: str) -> dict | None:
     try:
         payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
         return payload
@@ -34,8 +34,18 @@ def decode_access_token(token: str) -> dict | None:
         return None
 
 
-def create_refresh_token(data: dict) -> str:
+def decode_access_token(token: str) -> dict | None:
+    payload = _decode_token(token)
+    return payload if payload and payload.get("type") == "access" else None
+
+
+def decode_refresh_token(token: str) -> dict | None:
+    payload = _decode_token(token)
+    return payload if payload and payload.get("type") == "refresh" else None
+
+
+def create_refresh_token(data: dict, expires_delta: timedelta | None = None) -> str:
     to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(days=7)
+    expire = datetime.utcnow() + (expires_delta or timedelta(days=settings.REFRESH_TOKEN_DAYS))
     to_encode.update({"exp": expire, "type": "refresh"})
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)

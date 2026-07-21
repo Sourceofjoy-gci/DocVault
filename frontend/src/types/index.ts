@@ -4,6 +4,9 @@ export interface User {
   display_name: string;
   role: 'admin' | 'editor' | 'viewer';
   is_active: boolean;
+  roles?: string[];
+  role_slugs?: string[];
+  permissions?: string[];
 }
 
 export interface AdminUserSummary {
@@ -13,6 +16,24 @@ export interface AdminUserSummary {
   admins: number;
   editors: number;
   viewers: number;
+}
+
+export interface BusinessRole {
+  id: string;
+  role_name: string;
+  slug: string;
+  description: string;
+  role_level: number;
+  is_system_role: boolean;
+  permissions: string[];
+}
+
+export interface BusinessPermission {
+  id: string;
+  permission_key: string;
+  permission_name: string;
+  module: string;
+  description: string;
 }
 
 export interface StorageQuota {
@@ -133,7 +154,14 @@ export interface Workspace {
   name: string;
   type: 'personal' | 'team' | 'department' | 'records' | 'archived';
   owner_id: string;
+  owner_display_name?: string | null;
+  owner_email?: string | null;
   created_at: string;
+  is_deleted?: boolean;
+  folder_count?: number;
+  file_count?: number;
+  storage_bytes?: number;
+  last_activity_at?: string | null;
 }
 
 export interface Folder {
@@ -146,6 +174,263 @@ export interface Folder {
   updated_at: string;
   is_deleted: boolean;
   deleted_at: string | null;
+}
+
+export interface FolderReference {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  workspace_id: string;
+}
+
+export interface EstateDuplicateCandidate {
+  id: string;
+  estate_file_no: string;
+  deceased_full_name: string;
+  masters_number: string | null;
+  folder_id: string;
+  folder_name: string;
+}
+
+export interface EstateFileRecord {
+  id: string;
+  workspace_id: string;
+  folder_id: string;
+  estate_file_no: string;
+  deceased_first_names: string;
+  deceased_surname: string;
+  deceased_full_name: string;
+  masters_number: string | null;
+  folder_name: string;
+  folder_path: FolderReference[];
+  scan_folders: Record<string, FolderReference>;
+  digitisation_status: string;
+  metadata: Record<string, unknown>;
+  duplicate_candidates: EstateDuplicateCandidate[];
+  created_by_id: string;
+  updated_by_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EstateFileCreatePayload {
+  workspace_id: string;
+  estate_file_no: string;
+  deceased_first_names: string;
+  deceased_surname: string;
+  masters_number?: string | null;
+  digitisation_status: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface EstateReportFilters {
+  q?: string;
+  date_from?: string;
+  date_to?: string;
+  region?: string;
+  office?: string;
+  assigned_officer?: string;
+  digitisation_status?: string;
+  verification_status?: string;
+  physical_file_location?: string;
+  scan_quality?: string;
+  missing_documents?: boolean;
+  duplicate_warnings?: boolean;
+}
+
+export interface EstateDashboardCardSet {
+  total_files_registered: number;
+  files_not_yet_started: number;
+  files_currently_being_captured: number;
+  files_with_scanned_covers_uploaded: number;
+  files_awaiting_quality_check: number;
+  files_sent_for_verification: number;
+  files_verified: number;
+  files_requiring_correction: number;
+  files_completed: number;
+  files_with_missing_key_metadata: number;
+  files_with_poor_scan_quality: number;
+  files_with_duplicate_file_number_warnings: number;
+}
+
+export interface EstateDashboard {
+  cards: EstateDashboardCardSet;
+  status_distribution: Array<{ status: string; count: number }>;
+  scan_quality: Array<{ quality: string; count: number }>;
+  verification_aging: Array<{ status: string; count: number }>;
+  completion_trend: Array<{ date: string; completed_files: number }>;
+  supervisor_metrics: {
+    files_completed_this_period: number;
+    verification_overdue: number;
+    average_files_captured_per_day: number;
+    average_documents_scanned_per_day: number;
+    correction_rate: number;
+    rescan_rate: number;
+  };
+}
+
+export interface EstateFileStatusReportRow {
+  id: string;
+  estate_file_no: string;
+  masters_number: string | null;
+  estate_of_late: string;
+  region_or_office: string;
+  physical_file_location: string;
+  assigned_officer: string;
+  date_received_for_digitisation: string | null;
+  capture_status: string;
+  digitisation_status: string;
+  verification_status: string;
+  documents_uploaded: number;
+  scan_quality: string;
+  last_updated_date: string | null;
+  current_action_required: string;
+  action_required: string;
+  missing_key_metadata: boolean;
+  missing_documents: boolean;
+  poor_scan_quality: boolean;
+  duplicate_file_warning: boolean;
+}
+
+export interface EstateScannedDocumentReportRow {
+  estate_file_id: string;
+  estate_file_no: string;
+  masters_number: string | null;
+  document_type: string;
+  folio_no: string;
+  file_name: string;
+  scan_date: string;
+  scanned_by: string;
+  scan_quality: string;
+  rescan_required: boolean;
+  missing_classification: boolean;
+  duplicate_uploaded_scan: boolean;
+  remarks: string;
+}
+
+export interface EstateDocumentIndexReportRow {
+  estate_file_id: string;
+  estate_file_no: string;
+  masters_number: string | null;
+  number_of_folio_entries_captured: number;
+  folio_numbers_missing_scanned_documents: string[];
+  scanned_documents_missing_folio_numbers: string[];
+  document_descriptions_captured: string;
+  signature_and_date_captured: string;
+  unclear_entries: number;
+  remarks: string;
+}
+
+export interface EstateBeneficiaryRegisterReportRow {
+  estate_file_id: string;
+  estate_file_no: string;
+  estate_of_late: string;
+  beneficiary_entries_captured: number;
+  beneficiary_names_captured: string;
+  book_no: string;
+  folio_no: string;
+  balance_to_date: string;
+  rows_with_incomplete_data: number;
+  remarks_for_unclear_handwriting: string;
+}
+
+export interface EstateQualityCheckReportRow {
+  estate_file_id: string;
+  estate_file_no: string;
+  masters_number: string | null;
+  estate_of_late: string;
+  quality_check_status: string;
+  checked_by: string;
+  check_date: string;
+  missing_mandatory_fields: number;
+  scan_quality_result: string;
+  unclear_handwriting_remarks: boolean;
+  correction_reason: string;
+  correction_status: string;
+  action_required: string;
+}
+
+export interface EstateVerificationReportRow {
+  estate_file_id: string;
+  estate_file_no: string;
+  masters_number: string | null;
+  estate_of_late: string;
+  verification_status: string;
+  sent_for_verification_date: string | null;
+  verified_by: string;
+  verification_date: string;
+  correction_reason: string;
+  correction_status: string;
+  mandatory_field_issues: number;
+  scan_issues: number;
+  action_required: string;
+}
+
+export interface EstateOfficerProductivityReportRow {
+  officer_id: string;
+  officer_name: string;
+  role: string;
+  office_or_region: string;
+  files_captured: number;
+  files_scanned: number;
+  files_verified: number;
+  files_returned_for_correction: number;
+  outstanding_assigned_files: number;
+  last_activity_date: string | null;
+  average_files_captured_per_day: number;
+  average_documents_scanned_per_day: number;
+  rework_rate: number;
+}
+
+export interface EstatePhysicalTrackingReportRow {
+  estate_file_id: string;
+  estate_file_no: string;
+  masters_number: string | null;
+  estate_of_late: string;
+  physical_file_location: string;
+  box_number: string;
+  shelf_number: string;
+  registry_room: string;
+  file_movement_status: string;
+  officer_currently_handling_file: string;
+  date_removed_from_registry: string | null;
+  date_returned_to_registry: string | null;
+  digitisation_status: string;
+}
+
+export interface EstateExceptionReportRow {
+  exception_type: string;
+  severity: 'High' | 'Medium' | 'Low' | string;
+  estate_file_id: string;
+  estate_file_no: string;
+  masters_number: string | null;
+  estate_of_late: string;
+  office_or_region: string;
+  assigned_officer: string;
+  detected_date: string | null;
+  days_open: number;
+  current_status: string;
+  action_required: string;
+  remarks: string;
+}
+
+export interface EstateReportListResponse<T> {
+  summary?: Record<string, number | string>;
+  items: T[];
+  total: number;
+}
+
+export interface EstateDigitisationSummary {
+  file: EstateFileStatusReportRow;
+  sections: Record<string, unknown>;
+  exceptions: EstateExceptionReportRow[];
+  activity_timeline: Array<{
+    id: string;
+    action: string;
+    resource_type: string | null;
+    created_at: string;
+    metadata: Record<string, unknown> | null;
+  }>;
 }
 
 export interface EnsureFolderPathResponse {
@@ -376,10 +661,20 @@ export interface BarcodeInfo {
 }
 
 export interface SharedFileRecord extends FileRecord {
+  resource_type: 'file';
   permission_level: PermissionLevel;
   shared_by: string;
   shared_at: string;
 }
+
+export interface SharedFolderRecord extends Folder {
+  resource_type: 'folder';
+  permission_level: PermissionLevel;
+  shared_by: string;
+  shared_at: string;
+}
+
+export type SharedItemRecord = SharedFileRecord | SharedFolderRecord;
 
 export interface FileVersion {
   id: string;
@@ -400,9 +695,13 @@ export interface FileVersion {
 export interface AuditEntry {
   id: string;
   user_id: string | null;
+  user_display_name?: string | null;
+  user_email?: string | null;
+  user_label?: string | null;
   action: string;
   resource_type: string | null;
   resource_id: string | null;
+  resource_label?: string | null;
   ip_address: string | null;
   user_agent?: string | null;
   created_at: string;
@@ -418,7 +717,9 @@ export interface AuditListResponse {
 
 export interface AuthTokens {
   access_token: string;
-  refresh_token: string;
+  token_type: string;
+  password_change_required?: boolean;
+  account_email?: string | null;
 }
 
 export interface PaginatedResponse<T> {

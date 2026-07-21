@@ -14,7 +14,7 @@ async def register_and_login(client: AsyncClient, email: str) -> dict:
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": "password123"},
+        json={"email": email, "password": "password123"},
     )
     return {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
 
@@ -113,3 +113,43 @@ async def test_legal_hold_blocks_delete_until_released(client: AsyncClient, mock
     assert blocked_delete_resp.status_code == 409
     assert release_resp.status_code == 200
     assert delete_resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_retention_categories_are_isolated_by_workspace(client: AsyncClient, mock_minio):
+    first_headers = await register_and_login(client, "retention-first@test.com")
+    second_headers = await register_and_login(client, "retention-second@test.com")
+    first_workspace = await create_workspace(client, first_headers)
+    second_workspace = await create_workspace(client, second_headers)
+    second_category = await client.post(
+        "/api/v1/governance/retention",
+        json={
+            "name": "Second workspace only",
+            "retention_days": 365,
+            "disposal_action": "review",
+            "workspace_id": second_workspace,
+        },
+        headers=second_headers,
+    )
+    assert second_category.status_code == 201
+    first_folder = await create_folder(client, first_headers, first_workspace)
+    first_file = await client.post(
+        "/api/v1/files/upload",
+        files={"file": ("first.txt", io.BytesIO(b"first"), "text/plain")},
+        data={"folder_id": first_folder},
+        headers=first_headers,
+    )
+    assert first_file.status_code == 201
+
+    unscoped = await client.get("/api/v1/governance/retention", headers=first_headers)
+    assignment = await client.patch(
+        f"/api/v1/lifecycle/files/{first_file.json()['id']}/retention",
+        json={"retention_category_id": second_category.json()["id"]},
+        headers=first_headers,
+    )
+
+    assert unscoped.status_code == 200
+    assert second_category.json()["id"] not in {
+        category["id"] for category in unscoped.json()
+    }
+    assert assignment.status_code in {403, 404}

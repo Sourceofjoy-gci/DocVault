@@ -14,7 +14,7 @@ async def get_auth_headers(client: AsyncClient, email: str, password: str = "pas
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": password},
+        json={"email": email, "password": password},
     )
     return {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
 
@@ -83,10 +83,13 @@ async def test_create_ocr_indexing_job(client: AsyncClient, mock_minio):
     assert data["status"] == "queued"
     assert data["job_type"] == "ocr"
 
+    duplicate = await client.post(f"/api/v1/indexing/files/{file_id}/ocr", headers=headers)
+    assert duplicate.status_code == 409
+
 
 @pytest.mark.asyncio
 async def test_update_indexing_job_status_and_failure(client: AsyncClient, mock_minio):
-    """Indexing jobs capture status updates and failure messages."""
+    """Clients cannot forge worker-owned OCR job state."""
     headers = await get_auth_headers(client, "ocr-failure@test.com")
     ws_id = await create_workspace(client, headers)
     folder_id = await create_folder(client, headers, ws_id)
@@ -105,10 +108,28 @@ async def test_update_indexing_job_status_and_failure(client: AsyncClient, mock_
         headers=headers,
     )
 
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert data["status"] == "failed"
-    assert data["error_message"] == "OCR engine unavailable"
+    assert response.status_code == 405
+
+
+@pytest.mark.asyncio
+async def test_required_malware_verdict_blocks_ocr_queue(client: AsyncClient, mock_minio, monkeypatch):
+    headers = await get_auth_headers(client, "ocr-pending@test.com")
+    ws_id = await create_workspace(client, headers)
+    folder_id = await create_folder(client, headers, ws_id)
+    upload = await client.post(
+        "/api/v1/files/upload",
+        files={"file": ("pending.txt", io.BytesIO(b"not scanned"), "text/plain")},
+        data={"folder_id": folder_id},
+        headers=headers,
+    )
+    monkeypatch.setattr("app.api.v1.indexing.settings.MALWARE_SCAN_REQUIRED", True)
+
+    response = await client.post(
+        f"/api/v1/indexing/files/{upload.json()['id']}/ocr",
+        headers=headers,
+    )
+
+    assert response.status_code == 423
 
 
 @pytest.mark.asyncio

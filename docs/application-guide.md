@@ -47,13 +47,13 @@ The top bar contains global search and notifications.
 
 ## Authentication and Accounts
 
-DocuVault supports local registration and login through the `/login` and `/register` screens. The backend issues access and refresh tokens through the authentication API. The frontend stores tokens locally and attaches the access token to API requests.
+DocuVault supports local registration and login in development. Production disables public registration by default. The backend returns a short-lived access token held only in browser memory and keeps the rotated refresh credential in a scoped HttpOnly cookie backed by a revocable server-side session.
 
 When an API request receives a 401 response, the frontend clears stored credentials and returns the user to the login page. The user profile is available through the authenticated account APIs, and administrators can search users and view user summaries.
 
 Local development credentials are documented in the project README:
 
-- Admin: `admin@example.com` / `admin123`
+- No default administrator exists. An operator must use the audited one-time production bootstrap procedure and replace its temporary password on first login.
 - MinIO Console: `docuvault` / `docuvaultsecret`
 - Grafana: `admin` / `admin`
 - Keycloak: `admin` / `admin123`, when the optional Keycloak service is enabled

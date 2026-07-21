@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import type { Group, GroupMember, User } from '../types';
 
 export default function AdminGroups() {
-  const { user } = useAuth();
+  const { hasPermission } = useAuth();
   const [groups, setGroups] = useState<Group[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [members, setMembers] = useState<GroupMember[]>([]);
@@ -65,11 +65,11 @@ export default function AdminGroups() {
     return () => window.clearTimeout(handle);
   }, [userQuery]);
 
-  if (user?.role !== 'admin') {
+  if (!hasPermission('roles.assign')) {
     return (
       <div>
         <h2 style={{ marginBottom: 16 }}>Groups</h2>
-        <p style={{ color: '#64748b' }}>Admin access required.</p>
+        <p style={{ color: '#64748b' }}>You do not have permission to perform this action.</p>
       </div>
     );
   }

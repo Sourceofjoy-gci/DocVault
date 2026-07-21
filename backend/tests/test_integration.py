@@ -6,6 +6,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.models import User
+from app.services import rbac
 
 
 async def get_auth_headers(client: AsyncClient, email: str, password: str = "password123") -> dict:
@@ -15,7 +16,7 @@ async def get_auth_headers(client: AsyncClient, email: str, password: str = "pas
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": password},
+        json={"email": email, "password": password},
     )
     token = login_resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -28,7 +29,7 @@ async def register_user(client: AsyncClient, email: str, password: str = "passwo
     )
     login_resp = await client.post(
         "/api/v1/auth/login",
-        params={"email": email, "password": password},
+        json={"email": email, "password": password},
     )
     token = login_resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}, register_resp.json()["id"]
@@ -39,6 +40,9 @@ async def get_admin_headers(client: AsyncClient, db_session, email: str) -> dict
     result = await db_session.execute(select(User).where(User.email == email))
     user = result.scalar_one()
     user.role = "admin"
+    await rbac.assign_role_to_user(
+        db_session, target_user_id=user.id, role_slug="master", assigned_by=user.id
+    )
     await db_session.commit()
     db_session.expire_all()
     return headers
@@ -73,11 +77,11 @@ class IntegrationMinIOClient:
         from unittest.mock import MagicMock
 
         data = self._storage.get(Key, b"")
-        obj = MagicMock()
-        obj.read.return_value = data
-        obj.read_chunk = lambda size: [data[i:i + size] for i in range(0, len(data), size)]
-        obj.close = MagicMock()
-        return obj
+        body = MagicMock()
+        body.read.return_value = data
+        body.iter_chunks = lambda size: [data[i:i + size] for i in range(0, len(data), size)]
+        body.close = MagicMock()
+        return {"Body": body}
 
     def head_bucket(self, Bucket):
         pass
@@ -103,9 +107,10 @@ async def test_prd_core_document_lifecycle_smoke(client: AsyncClient, db_session
     workspace_id = await create_workspace(client, headers, name="PRD Acceptance Workspace")
     folder_id = await create_folder(client, headers, workspace_id, name="Cases")
 
+    pdf_content = b"%PDF-1.4\nacceptance"
     upload = await client.post(
         "/api/v1/files/upload",
-        files={"file": ("acceptance.pdf", io.BytesIO(b"%PDF-1.4\nacceptance"), "application/pdf")},
+        files={"file": ("acceptance.pdf", io.BytesIO(pdf_content), "application/pdf")},
         data={"folder_id": folder_id},
         headers=headers,
     )
@@ -115,6 +120,10 @@ async def test_prd_core_document_lifecycle_smoke(client: AsyncClient, db_session
     preview = await client.get(f"/api/v1/files/{file_id}/preview", headers=headers)
     assert preview.status_code == 200
     assert preview.json()["url"] == f"/api/v1/files/{file_id}/preview/content"
+    preview_content = await client.get(preview.json()["url"], headers=headers)
+    assert preview_content.status_code == 200
+    assert preview_content.headers["content-type"].startswith("application/pdf")
+    assert preview_content.content == pdf_content
 
     search = await client.get("/api/v1/search", params={"q": "acceptance"}, headers=headers)
     assert search.status_code == 200

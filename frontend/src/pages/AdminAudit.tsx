@@ -11,6 +11,14 @@ function cleanFilters(filters: Record<string, string>) {
   return Object.fromEntries(Object.entries(filters).filter(([, value]) => value.trim() !== ''));
 }
 
+function userPrimary(entry: AuditEntry) {
+  return entry.user_display_name || entry.user_email || entry.user_label || entry.user_id || '-';
+}
+
+function resourcePrimary(entry: AuditEntry) {
+  return entry.resource_label || entry.resource_type || entry.resource_id || '-';
+}
+
 export default function AdminAudit() {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
@@ -104,9 +112,18 @@ export default function AdminAudit() {
               {entries.map((entry) => (
                 <tr key={entry.id} style={{ borderBottom: '1px solid #f8fafc' }}>
                   <td style={{ padding: 12, fontWeight: 600 }}>{entry.action}</td>
-                  <td style={{ padding: 12, color: '#64748b' }}>{entry.user_id || '-'}</td>
                   <td style={{ padding: 12 }}>
-                    <div>{entry.resource_type || '-'}</div>
+                    <div style={{ fontWeight: 600, color: '#334155' }}>{userPrimary(entry)}</div>
+                    {entry.user_email && entry.user_display_name && entry.user_email !== entry.user_display_name ? (
+                      <div style={{ color: '#64748b', fontSize: 12 }}>{entry.user_email}</div>
+                    ) : null}
+                    {entry.user_id ? (
+                      <div style={{ color: '#94a3b8', fontSize: 11 }}>{entry.user_id}</div>
+                    ) : null}
+                  </td>
+                  <td style={{ padding: 12 }}>
+                    <div style={{ fontWeight: 600, color: '#334155' }}>{resourcePrimary(entry)}</div>
+                    <div style={{ color: '#64748b', fontSize: 12 }}>{entry.resource_type || 'resource'}</div>
                     <div style={{ color: '#94a3b8', fontSize: 11 }}>{entry.resource_id || '-'}</div>
                   </td>
                   <td style={{ padding: 12, color: '#64748b' }}>{entry.ip_address || '-'}</td>

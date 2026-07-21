@@ -3,7 +3,7 @@
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models import Base
@@ -11,6 +11,15 @@ from app.models import Base
 
 class IndexingJob(Base):
     __tablename__ = "indexing_jobs"
+    __table_args__ = (
+        Index(
+            "uq_active_ocr_job_per_version",
+            "file_version_id",
+            unique=True,
+            postgresql_where=text("job_type = 'ocr' AND status IN ('queued', 'running')"),
+            sqlite_where=text("job_type = 'ocr' AND status IN ('queued', 'running')"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     file_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("file_records.id"))

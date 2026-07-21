@@ -15,7 +15,7 @@ async def test_folder_creation(client):
     """Reproduce folder creation and direct DB query."""
     # register
     await client.post('/api/v1/auth/register', json={'email': 'z@z.com', 'password': 'password123', 'display_name': 'Z'})
-    login = await client.post('/api/v1/auth/login', params={'email': 'z@z.com', 'password': 'password123'})
+    login = await client.post('/api/v1/auth/login', json={'email': 'z@z.com', 'password': 'password123'})
     token = login.json()['access_token']
     headers = {'Authorization': f'Bearer {token}'}
 

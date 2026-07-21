@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import logging
 import secrets
 import uuid
 from datetime import datetime
@@ -16,9 +17,11 @@ from app.api.v1.files import BLOCKED_MIME_TYPES, MAX_FILE_SIZE, compute_sha256
 from app.core.storage import get_bucket, get_minio_client
 from app.models import FileRecord, FileVersion, Folder, UploadRequest, User
 from app.services.permissions import require_permission
+from app.services.storage_quota import ensure_storage_quota
 from app.tasks.files import task_index_file, task_virus_scan
 
 router = APIRouter(prefix="/upload-requests", tags=["upload-requests"])
+logger = logging.getLogger(__name__)
 
 
 class CreateUploadRequest(BaseModel):
@@ -113,10 +116,11 @@ async def get_folder_or_404(db: AsyncSession, folder_id: uuid.UUID) -> Folder:
     return folder
 
 
-async def get_upload_request_by_token(db: AsyncSession, token: str) -> UploadRequest:
-    result = await db.execute(
-        select(UploadRequest).where(UploadRequest.token_hash == hash_token(token))
-    )
+async def get_upload_request_by_token(db: AsyncSession, token: str, *, for_update: bool = False) -> UploadRequest:
+    query = select(UploadRequest).where(UploadRequest.token_hash == hash_token(token))
+    if for_update:
+        query = query.with_for_update()
+    result = await db.execute(query)
     upload_request = result.scalar_one_or_none()
     if not upload_request:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Upload request not found")
@@ -223,9 +227,9 @@ async def upload_to_public_request(
     db: AsyncSession = Depends(get_db),
 ):
     """Upload a file through a tokenized upload request without authentication."""
-    upload_request = await get_upload_request_by_token(db, token)
+    upload_request = await get_upload_request_by_token(db, token, for_update=True)
     assert_request_accepts_upload(upload_request)
-    await get_folder_or_404(db, upload_request.folder_id)
+    folder = await get_folder_or_404(db, upload_request.folder_id)
 
     contents = await file.read()
     if len(contents) > MAX_FILE_SIZE:
@@ -234,6 +238,7 @@ async def upload_to_public_request(
     mime_type = file.content_type or "application/octet-stream"
     if mime_type in BLOCKED_MIME_TYPES:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "File type is blocked")
+    await ensure_storage_quota(db, folder.workspace_id, len(contents))
 
     file_hash = compute_sha256(contents)
     file_record = FileRecord(
@@ -274,9 +279,9 @@ async def upload_to_public_request(
     try:
         task_virus_scan.delay(str(version.id))
     except Exception:
-        pass
+        logger.exception("Failed to queue mandatory malware scan for file_version_id=%s", version.id)
     try:
         task_index_file.delay(str(version.id))
     except Exception:
-        pass
+        logger.exception("Failed to queue indexing for file_version_id=%s", version.id)
     return anonymous_upload_response(file_record)
