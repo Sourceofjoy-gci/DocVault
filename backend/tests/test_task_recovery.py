@@ -81,7 +81,7 @@ async def test_terminal_malware_verdict_is_not_reclaimed(
         called = True
         return MalwareScanResult(status="clean")
 
-    monkeypatch.setattr(file_tasks, "async_session_maker", lambda: SessionContext(db_session))
+    monkeypatch.setattr(file_tasks, "task_session_maker", lambda: SessionContext(db_session))
     monkeypatch.setattr(file_tasks, "_scan_storage_object", unexpected_scan)
 
     result = await file_tasks._scan_file_version(str(version.id))
@@ -122,7 +122,7 @@ async def test_old_version_clean_retry_does_not_release_infected_current_version
     file_record.current_version_id = current_version.id
     file_record.lifecycle_state = "quarantined"
     await db_session.commit()
-    monkeypatch.setattr(file_tasks, "async_session_maker", lambda: SessionContext(db_session))
+    monkeypatch.setattr(file_tasks, "task_session_maker", lambda: SessionContext(db_session))
     monkeypatch.setattr(
         file_tasks, "_scan_storage_object", lambda _key: MalwareScanResult(status="clean")
     )
@@ -133,6 +133,34 @@ async def test_old_version_clean_retry_does_not_release_infected_current_version
 
     assert old_version.virus_scan_status == "clean"
     assert file_record.lifecycle_state == "quarantined"
+
+
+@pytest.mark.asyncio
+async def test_external_scan_starts_without_idle_database_transaction(
+    client: AsyncClient, db_session, recovery_storage, monkeypatch
+):
+    _, uploaded = await uploaded_file(client, "scan-transaction@test.com")
+    version = (
+        await db_session.execute(
+            select(models.FileVersion).where(
+                models.FileVersion.id == uuid.UUID(uploaded["current_version_id"])
+            )
+        )
+    ).scalar_one()
+    await db_session.commit()
+    transaction_states: list[bool] = []
+
+    def scan_without_holding_transaction(_key):
+        transaction_states.append(db_session.in_transaction())
+        return MalwareScanResult(status="clean")
+
+    monkeypatch.setattr(file_tasks, "task_session_maker", lambda: SessionContext(db_session))
+    monkeypatch.setattr(file_tasks, "_scan_storage_object", scan_without_holding_transaction)
+
+    result = await file_tasks._scan_file_version(str(version.id))
+
+    assert result["scan_result"] == "clean"
+    assert transaction_states == [False]
 
 
 @pytest.mark.asyncio
@@ -150,7 +178,7 @@ async def test_reconciler_recovers_stale_scanning_verdict(
     version.virus_scan_status = "scanning"
     version.virus_scan_at = datetime.datetime.utcnow() - datetime.timedelta(hours=1)
     await db_session.commit()
-    monkeypatch.setattr(file_tasks, "async_session_maker", lambda: SessionContext(db_session))
+    monkeypatch.setattr(file_tasks, "task_session_maker", lambda: SessionContext(db_session))
 
     recovered = await file_tasks._stale_malware_scan_ids()
     await db_session.refresh(version)
@@ -181,7 +209,7 @@ async def test_reconciler_requeues_stale_running_ocr_job(
     )
     db_session.add(job)
     await db_session.commit()
-    monkeypatch.setattr(file_tasks, "async_session_maker", lambda: SessionContext(db_session))
+    monkeypatch.setattr(file_tasks, "task_session_maker", lambda: SessionContext(db_session))
 
     recovered = await file_tasks._stale_ocr_job_ids()
     await db_session.refresh(job)

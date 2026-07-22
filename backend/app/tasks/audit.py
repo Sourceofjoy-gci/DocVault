@@ -4,7 +4,7 @@ import asyncio
 import uuid
 
 from app.worker import celery_app
-from app.db.session import async_session_maker
+from app.tasks.db import task_session_maker
 from app.models import AuditEntry
 
 
@@ -29,7 +29,7 @@ async def _insert(
     ip_address: str,
     metadata: dict,
 ):
-    async with async_session_maker() as db:
+    async with task_session_maker() as db:
         entry = AuditEntry(
             user_id=uuid.UUID(user_id) if user_id else None,
             action=action,

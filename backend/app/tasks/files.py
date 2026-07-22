@@ -10,7 +10,7 @@ from sqlalchemy import and_, or_, select
 
 from app.worker import celery_app
 from app.config import settings
-from app.db.session import async_session_maker
+from app.tasks.db import task_session_maker
 from app.models import AuditEntry, FileRecord, FileVersion, IndexingJob, UploadSession
 from app.core.storage import get_bucket, get_minio_client
 from app.services.malware_scanner import ClamAVScanner, MalwareScanError
@@ -54,7 +54,7 @@ def _scan_storage_object(storage_key: str):
 
 
 async def _scan_file_version(file_version_id: str) -> dict:
-    async with async_session_maker() as db:
+    async with task_session_maker() as db:
         res = await db.execute(
             select(FileVersion)
             .where(FileVersion.id == uuid.UUID(file_version_id))
@@ -74,9 +74,8 @@ async def _scan_file_version(file_version_id: str) -> dict:
         file_id = version.file_id
         version.virus_scan_status = "scanning"
         version.virus_scan_at = datetime.utcnow()
-        await db.commit()
-        await db.refresh(version)
         claim_started_at = version.virus_scan_at
+        await db.commit()
         try:
             result = await asyncio.to_thread(_scan_storage_object, storage_key)
         except Exception as exc:
@@ -183,7 +182,7 @@ async def _stale_malware_scan_ids(*, limit: int = 100) -> list[str]:
     pending_before = now - timedelta(minutes=5)
     error_before = now - timedelta(minutes=15)
     scanning_before = now - timedelta(minutes=15)
-    async with async_session_maker() as db:
+    async with task_session_maker() as db:
         result = await db.execute(
             select(FileVersion)
             .where(
@@ -229,7 +228,7 @@ def task_reconcile_malware_scans() -> dict:
 async def _expire_stale_upload_sessions(*, limit: int = 100) -> int:
     """Release quota and staged objects for inactive resumable uploads."""
     cutoff = datetime.utcnow() - timedelta(hours=24)
-    async with async_session_maker() as db:
+    async with task_session_maker() as db:
         result = await db.execute(
             select(UploadSession)
             .where(
@@ -269,7 +268,7 @@ async def _stale_ocr_job_ids(*, limit: int = 100) -> list[str]:
     now = datetime.utcnow()
     queued_before = now - timedelta(minutes=5)
     running_before = now - timedelta(minutes=30)
-    async with async_session_maker() as db:
+    async with task_session_maker() as db:
         result = await db.execute(
             select(IndexingJob)
             .where(
@@ -333,7 +332,7 @@ def task_index_file(file_version_id: str) -> dict:
 async def _index_file_version(file_version_id: str) -> dict:
     from app.services.search_index import index_file_version
 
-    async with async_session_maker() as db:
+    async with task_session_maker() as db:
         result = await db.execute(
             select(FileVersion).where(FileVersion.id == uuid.UUID(file_version_id))
         )
@@ -358,7 +357,7 @@ async def _run_ocr_job(indexing_job_id: str) -> dict:
     from app.services.ocr import extract_text
     from app.services.search_index import index_file_version
 
-    async with async_session_maker() as db:
+    async with task_session_maker() as db:
         result = await db.execute(
             select(IndexingJob)
             .where(IndexingJob.id == uuid.UUID(indexing_job_id))

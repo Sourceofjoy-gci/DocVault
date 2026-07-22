@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { reportsApi } from '../api/client';
@@ -253,6 +253,11 @@ export default function EstateReports() {
   const [summary, setSummary] = useState<EstateDigitisationSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
+  const loadedReports = useRef(new Set<ReportKey>());
+  const reportRequests = useRef(new Map<ReportKey, Promise<boolean>>());
+  const dashboardLoaded = useRef(false);
+  const dashboardRequest = useRef<Promise<boolean> | null>(null);
+  const pendingLoads = useRef(0);
 
   const fileStatusParams = useMemo(() => ({
     q: filters.q || undefined,
@@ -268,52 +273,124 @@ export default function EstateReports() {
     duplicate_warnings: filters.duplicate_warnings || undefined,
   }), [filters]);
 
-  const loadReports = useCallback(async () => {
+  const startLoading = useCallback(() => {
+    pendingLoads.current += 1;
     setLoading(true);
-    try {
-      const [
-        dashboardResponse,
-        statusResponse,
-        scannedResponse,
-        indexResponse,
-        beneficiaryResponse,
-        qualityResponse,
-        verificationResponse,
-        productivityResponse,
-        trackingResponse,
-        exceptionsResponse,
-      ] = await Promise.all([
-        reportsApi.estateDashboard(),
-        reportsApi.estateFileStatus(fileStatusParams),
-        reportsApi.estateScannedDocuments(),
-        reportsApi.estateDocumentIndex(),
-        reportsApi.estateBeneficiaryRegister(),
-        reportsApi.estateQualityCheck(),
-        reportsApi.estateVerification(),
-        reportsApi.estateOfficerProductivity(),
-        reportsApi.estatePhysicalTracking(),
-        reportsApi.estateExceptions(),
-      ]);
-      setDashboard(dashboardResponse.data as EstateDashboard);
-      setFileStatus(statusResponse.data as EstateReportListResponse<EstateFileStatusReportRow>);
-      setScannedDocuments(scannedResponse.data as EstateReportListResponse<EstateScannedDocumentReportRow>);
-      setDocumentIndex(indexResponse.data as EstateReportListResponse<EstateDocumentIndexReportRow>);
-      setBeneficiaryRegister(beneficiaryResponse.data as EstateReportListResponse<EstateBeneficiaryRegisterReportRow>);
-      setQualityCheck(qualityResponse.data as EstateReportListResponse<EstateQualityCheckReportRow>);
-      setVerification(verificationResponse.data as EstateReportListResponse<EstateVerificationReportRow>);
-      setProductivity(productivityResponse.data as EstateReportListResponse<EstateOfficerProductivityReportRow>);
-      setPhysicalTracking(trackingResponse.data as EstateReportListResponse<EstatePhysicalTrackingReportRow>);
-      setExceptions(exceptionsResponse.data as EstateReportListResponse<EstateExceptionReportRow>);
-    } catch {
-      toast.error('Estate digitisation reports could not be loaded');
-    } finally {
-      setLoading(false);
-    }
-  }, [fileStatusParams]);
+  }, []);
+
+  const finishLoading = useCallback(() => {
+    pendingLoads.current = Math.max(0, pendingLoads.current - 1);
+    if (pendingLoads.current === 0) setLoading(false);
+  }, []);
+
+  const loadDashboard = useCallback((force = false) => {
+    if (!force && dashboardLoaded.current) return Promise.resolve(true);
+    if (dashboardRequest.current) return dashboardRequest.current;
+
+    startLoading();
+    const request = (async () => {
+      try {
+        const response = await reportsApi.estateDashboard();
+        setDashboard(response.data as EstateDashboard);
+        dashboardLoaded.current = true;
+        return true;
+      } catch {
+        toast.error('Estate digitisation dashboard could not be loaded');
+        return false;
+      } finally {
+        dashboardRequest.current = null;
+        finishLoading();
+      }
+    })();
+    dashboardRequest.current = request;
+    return request;
+  }, [finishLoading, startLoading]);
+
+  const loadReport = useCallback((report: ReportKey, force = false) => {
+    if (report === 'exportCentre') return Promise.resolve(true);
+    if (!force && loadedReports.current.has(report)) return Promise.resolve(true);
+    const activeRequest = reportRequests.current.get(report);
+    if (activeRequest) return activeRequest;
+
+    startLoading();
+    const request = (async () => {
+      try {
+        switch (report) {
+          case 'fileStatus': {
+            const response = await reportsApi.estateFileStatus(fileStatusParams);
+            setFileStatus(response.data as EstateReportListResponse<EstateFileStatusReportRow>);
+            break;
+          }
+          case 'scannedDocuments': {
+            const response = await reportsApi.estateScannedDocuments();
+            setScannedDocuments(response.data as EstateReportListResponse<EstateScannedDocumentReportRow>);
+            break;
+          }
+          case 'documentIndex': {
+            const response = await reportsApi.estateDocumentIndex();
+            setDocumentIndex(response.data as EstateReportListResponse<EstateDocumentIndexReportRow>);
+            break;
+          }
+          case 'beneficiaryRegister': {
+            const response = await reportsApi.estateBeneficiaryRegister();
+            setBeneficiaryRegister(response.data as EstateReportListResponse<EstateBeneficiaryRegisterReportRow>);
+            break;
+          }
+          case 'qualityCheck': {
+            const response = await reportsApi.estateQualityCheck();
+            setQualityCheck(response.data as EstateReportListResponse<EstateQualityCheckReportRow>);
+            break;
+          }
+          case 'verification': {
+            const response = await reportsApi.estateVerification();
+            setVerification(response.data as EstateReportListResponse<EstateVerificationReportRow>);
+            break;
+          }
+          case 'productivity': {
+            const response = await reportsApi.estateOfficerProductivity();
+            setProductivity(response.data as EstateReportListResponse<EstateOfficerProductivityReportRow>);
+            break;
+          }
+          case 'physicalTracking': {
+            const response = await reportsApi.estatePhysicalTracking();
+            setPhysicalTracking(response.data as EstateReportListResponse<EstatePhysicalTrackingReportRow>);
+            break;
+          }
+          case 'exceptions': {
+            const response = await reportsApi.estateExceptions();
+            setExceptions(response.data as EstateReportListResponse<EstateExceptionReportRow>);
+            break;
+          }
+        }
+        loadedReports.current.add(report);
+        return true;
+      } catch {
+        toast.error('Estate digitisation report could not be loaded');
+        return false;
+      } finally {
+        reportRequests.current.delete(report);
+        finishLoading();
+      }
+    })();
+    reportRequests.current.set(report, request);
+    return request;
+  }, [fileStatusParams, finishLoading, startLoading]);
+
+  const loadReports = useCallback(async () => {
+    await Promise.all([loadDashboard(true), loadReport(activeTab, true)]);
+  }, [activeTab, loadDashboard, loadReport]);
 
   useEffect(() => {
-    loadReports();
-  }, [loadReports]);
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    void loadReport(activeTab);
+  }, [activeTab, loadReport]);
+
+  useEffect(() => {
+    void loadReport('fileStatus', true);
+  }, [fileStatusParams, loadReport]);
 
   const openSummary = async (estateFileId: string) => {
     setSummaryLoading(true);
