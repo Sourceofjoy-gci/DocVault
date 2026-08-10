@@ -516,6 +516,9 @@ class UserRole(Base):
 
 class UserAccessScope(Base):
     __tablename__ = "user_access_scope"
+    __table_args__ = (
+        UniqueConstraint("user_id", "scope_type", "office_id", name="uq_user_access_scope_user_type_office"),
+    )
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(index=True)
     scope_type: Mapped[str] = mapped_column(index=True)

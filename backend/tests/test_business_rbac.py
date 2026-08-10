@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models as models
 from app.services import rbac
+from app.services import stations
 
 
 def test_system_administrator_role_includes_only_technical_permissions():
@@ -24,6 +25,37 @@ def test_system_administrator_role_includes_only_technical_permissions():
         "settings.manage",
         "reports.access_control",
     }
+
+
+def test_station_catalog_normalizes_display_variants():
+    assert stations.normalize_station_id(" Pigg’s Peak ") == "piggs_peak"
+    assert stations.normalize_station_id("PIGG'S_PEAK") == "piggs_peak"
+    assert stations.normalize_station_id("Nhlangano") == "nhlangano"
+    assert stations.normalize_station_id("") is None
+    assert stations.normalize_station_id("unknown office") is None
+
+
+@pytest.mark.asyncio
+async def test_replace_station_assignments_is_multi_value_and_idempotent(db_session):
+    user = models.User(
+        email="station-target@test.com",
+        password_hash="not-used",
+        display_name="Station Target",
+        role="viewer",
+    )
+    db_session.add(user)
+    await db_session.flush()
+    previous, current = await stations.replace_station_assignments(
+        db_session, user.id, ["mbabane", "piggs_peak", "mbabane"]
+    )
+    assert previous == set()
+    assert current == {"mbabane", "piggs_peak"}
+    assert await stations.assigned_station_ids(db_session, user.id) == current
+    previous, current = await stations.replace_station_assignments(
+        db_session, user.id, ["piggs_peak"]
+    )
+    assert previous == {"mbabane", "piggs_peak"}
+    assert current == {"piggs_peak"}
 
 
 @pytest.mark.asyncio
