@@ -323,3 +323,15 @@ async def filter_accessible_files(
             include_deleted=include_deleted,
         )
     ]
+
+
+# The document policy keeps automatic role/station scope separate from this
+# module's ordinary ownership, membership, group, and explicit-grant levels.
+from app.services.document_access import (  # noqa: E402
+    AccessDecision,
+    AutomaticScope,
+    DocumentAction,
+    automatic_scope,
+    can_perform_action,
+    require_action,
+)

@@ -280,6 +280,8 @@ async def explicit_role_slugs(db: AsyncSession, user_id: uuid.UUID) -> set[str]:
 async def effective_role_slugs(db: AsyncSession, user) -> set[str]:
     await ensure_default_rbac(db)
     explicit = await explicit_role_slugs(db, user.id)
+    if getattr(user, "role", "") == "admin":
+        return explicit | {"system_administrator"}
     if explicit:
         return explicit
     return set(LEGACY_ROLE_MAP.get(getattr(user, "role", ""), set()))
