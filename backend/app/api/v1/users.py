@@ -10,10 +10,15 @@ import app.models as models
 from app.api.deps import get_db, get_current_active_user
 from app.core import hash_password
 from app.models import User
-from app.services import rbac
+from app.services import rbac, stations
 from app.services.sessions import revoke_user_sessions
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+class StationResponse(BaseModel):
+    id: str
+    label: str
 
 
 class UserResponse(BaseModel):
@@ -25,12 +30,22 @@ class UserResponse(BaseModel):
     roles: list[str] = Field(default_factory=list)
     role_slugs: list[str] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
+    station_ids: list[str] = Field(default_factory=list)
+    stations: list[StationResponse] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 
 
 class UserUpdate(BaseModel):
     display_name: str | None = None
+
+
+def station_responses(station_ids: set[str]) -> list[StationResponse]:
+    return [
+        StationResponse(id=station.slug, label=station.label)
+        for station in stations.STATIONS
+        if station.slug in station_ids
+    ]
 
 
 class AdminUserCreate(BaseModel):
@@ -80,6 +95,8 @@ class AdminUserSummary(BaseModel):
 
 async def user_response(db: AsyncSession, user: User) -> UserResponse:
     role_slugs = sorted(await rbac.effective_role_slugs(db, user))
+    station_ids = await stations.assigned_station_ids(db, user.id)
+    station_items = station_responses(station_ids)
     return UserResponse(
         id=str(user.id),
         email=user.email,
@@ -89,6 +106,8 @@ async def user_response(db: AsyncSession, user: User) -> UserResponse:
         roles=[rbac.role_name_for_slug(slug) for slug in role_slugs],
         role_slugs=role_slugs,
         permissions=sorted(await rbac.effective_permissions(db, user)),
+        station_ids=[station.id for station in station_items],
+        stations=station_items,
     )
 
 

@@ -59,6 +59,94 @@ async def test_replace_station_assignments_is_multi_value_and_idempotent(db_sess
 
 
 @pytest.mark.asyncio
+async def test_station_catalog_requires_authentication_and_returns_labels(client: AsyncClient):
+    unauthenticated = await client.get("/api/v1/rbac/stations")
+    headers, _user_id = await register_and_login(client, "station-catalog@test.com")
+    authenticated = await client.get("/api/v1/rbac/stations", headers=headers)
+
+    assert unauthenticated.status_code == 401
+    assert authenticated.status_code == 200, authenticated.text
+    assert authenticated.json() == [
+        {"id": station.slug, "label": station.label}
+        for station in stations.STATIONS
+    ]
+
+
+@pytest.mark.asyncio
+async def test_station_assignments_require_roles_assign_permission(client: AsyncClient):
+    requester_headers, _requester_id = await register_and_login(client, "station-requester@test.com")
+    _target_headers, target_id = await register_and_login(client, "station-request-target@test.com")
+
+    response = await client.put(
+        f"/api/v1/rbac/users/{target_id}/stations",
+        json={"station_ids": ["mbabane"]},
+        headers=requester_headers,
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_system_admin_replaces_multiple_user_stations(client, db_session):
+    admin_headers, _ = await register_and_login(client, "station-admin@test.com")
+    await set_legacy_role(db_session, "station-admin@test.com", "admin")
+    _target_headers, target_id = await register_and_login(client, "assistant-stations@test.com")
+    await stations.replace_station_assignments(db_session, uuid.UUID(target_id), ["siteki"])
+    await db_session.commit()
+
+    response = await client.put(
+        f"/api/v1/rbac/users/{target_id}/stations",
+        json={"station_ids": ["mbabane", "piggs_peak"]},
+        headers=admin_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "user_id": target_id,
+        "station_ids": ["mbabane", "piggs_peak"],
+        "stations": [
+            {"id": "mbabane", "label": "Mbabane"},
+            {"id": "piggs_peak", "label": "Pigg's Peak"},
+        ],
+    }
+    users = await client.get("/api/v1/users", headers=admin_headers)
+    assert users.status_code == 200, users.text
+    target = next(item for item in users.json()["users"] if item["id"] == target_id)
+    assert target["station_ids"] == ["mbabane", "piggs_peak"]
+    assert target["stations"] == response.json()["stations"]
+    audit_result = await db_session.execute(
+        select(models.AuditEntry).where(
+            models.AuditEntry.action == "station.assignments_replaced",
+            models.AuditEntry.resource_id == uuid.UUID(target_id),
+        )
+    )
+    audit_entry = audit_result.scalar_one()
+    assert audit_entry.metadata_["previous_stations"] == ["siteki"]
+    assert audit_entry.metadata_["current_stations"] == ["mbabane", "piggs_peak"]
+
+
+@pytest.mark.asyncio
+async def test_station_assignments_reject_unknown_station_and_target(client, db_session):
+    admin_headers, _ = await register_and_login(client, "station-validation-admin@test.com")
+    await set_legacy_role(db_session, "station-validation-admin@test.com", "admin")
+    _target_headers, target_id = await register_and_login(client, "station-validation-target@test.com")
+
+    unknown_station = await client.put(
+        f"/api/v1/rbac/users/{target_id}/stations",
+        json={"station_ids": ["unknown-station"]},
+        headers=admin_headers,
+    )
+    unknown_target = await client.put(
+        f"/api/v1/rbac/users/{uuid.uuid4()}/stations",
+        json={"station_ids": ["mbabane"]},
+        headers=admin_headers,
+    )
+
+    assert unknown_station.status_code == 422
+    assert unknown_target.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_custom_role_permission_revocation_survives_default_ensure(db_session: AsyncSession):
     await rbac.ensure_default_rbac(db_session)
     await rbac.replace_role_permissions(
