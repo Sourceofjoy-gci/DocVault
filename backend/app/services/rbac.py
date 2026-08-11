@@ -13,6 +13,7 @@ from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models as models
+from app.services import stations
 
 
 @dataclass(frozen=True)
@@ -323,11 +324,17 @@ async def can_access_estate_file(
     estate_file,
     permission_key: str,
 ) -> bool:
+    roles = await effective_role_slugs(db, user)
+    if permission_key == "file.view":
+        if roles & {"system_administrator", "master", "deputy_master"}:
+            return True
+        if "assistant_master" in roles and await stations.estate_matches_user_stations(db, user.id, estate_file):
+            return True
+
     permissions = await effective_permissions(db, user)
     if permission_key not in permissions:
         return False
 
-    roles = await effective_role_slugs(db, user)
     if roles & ALL_RECORD_ROLES:
         return True
 

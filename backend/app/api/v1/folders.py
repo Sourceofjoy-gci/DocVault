@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_db, get_current_active_user
 from app.models import User, Workspace, Folder, FileRecord
-from app.services.permissions import can_access, require_permission
+from app.services.permissions import can_access, can_perform_action, require_action, require_permission
 
 try:
     from app.tasks.audit import log_audit
@@ -164,6 +164,12 @@ async def get_folder_or_404(db: AsyncSession, folder_id: uuid.UUID, include_dele
     return folder
 
 
+async def can_navigate_folder(db: AsyncSession, user: User, folder_id: uuid.UUID) -> bool:
+    return await can_perform_action(db, user, "folder", folder_id, "view") or await can_perform_action(
+        db, user, "folder", folder_id, "traverse"
+    )
+
+
 async def check_circular_reference(db: AsyncSession, folder_id: uuid.UUID, new_parent_id: uuid.UUID) -> bool:
     """Check if new_parent_id is a descendant of folder_id (would create cycle)."""
     # BFS: walk down from folder_id and see if we reach new_parent_id
@@ -247,7 +253,7 @@ async def get_workspace_root_contents(
     if not ws_result.scalar_one_or_none():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found")
 
-    await require_permission(db, user, "workspace", workspace_id, "viewer")
+    await require_action(db, user, "workspace", workspace_id, "traverse")
     folders_result = await db.execute(
         select(Folder)
         .where(
@@ -262,7 +268,7 @@ async def get_workspace_root_contents(
     folders = [
         folder
         for folder in folders_result.scalars().all()
-        if await can_access(db, user, "folder", folder.id, "viewer")
+        if await can_navigate_folder(db, user, folder.id)
     ]
     total = len(folders)
     items = [folder_to_item(folder) for folder in folders[skip : skip + limit]]
@@ -433,7 +439,7 @@ async def get_folder(
 ):
     """Get folder details with children and files."""
     folder = await get_folder_or_404(db, folder_id)
-    await require_permission(db, user, "folder", folder.id, "viewer")
+    await require_action(db, user, "folder", folder.id, "traverse")
     return FolderResponse(
         id=str(folder.id),
         name=folder.name,
@@ -457,7 +463,7 @@ async def get_folder_contents(
 ):
     """List immediate children (folders + files) in a folder with pagination."""
     await get_folder_or_404(db, folder_id)
-    await require_permission(db, user, "folder", folder_id, "viewer")
+    await require_action(db, user, "folder", folder_id, "traverse")
     # Count total children
     from app.models import FileRecord, FileStar
     folders_result = await db.execute(
@@ -478,7 +484,7 @@ async def get_folder_contents(
     )
     all_items = []
     for f in folders_result.scalars().all():
-        if not await can_access(db, user, "folder", f.id, "viewer"):
+        if not await can_navigate_folder(db, user, f.id):
             continue
         all_items.append(folder_to_item(f))
     file_records = files_result.scalars().all()
@@ -495,7 +501,7 @@ async def get_folder_contents(
         )
         starred_ids = set(starred_result.scalars().all())
     for fr in file_records:
-        if not await can_access(db, user, "file", fr.id, "viewer"):
+        if not await can_perform_action(db, user, "file", fr.id, "view"):
             continue
         all_items.append({
             "type": "file",
@@ -526,7 +532,7 @@ async def get_folder_tree(
 ):
     """Get full recursive tree below this folder."""
     folder = await get_folder_or_404(db, folder_id)
-    await require_permission(db, user, "folder", folder.id, "viewer")
+    await require_action(db, user, "folder", folder.id, "traverse")
 
     async def build_tree(parent_id: uuid.UUID) -> list[TreeNode]:
         result = await db.execute(
@@ -540,7 +546,7 @@ async def get_folder_tree(
         children = result.scalars().all()
         nodes = []
         for child in children:
-            if not await can_access(db, user, "folder", child.id, "viewer"):
+            if not await can_navigate_folder(db, user, child.id):
                 continue
             child_nodes = await build_tree(child.id)
             nodes.append(TreeNode(
@@ -566,7 +572,7 @@ async def get_folder_breadcrumb(
 ):
     """Resolve full path from root to this folder."""
     await get_folder_or_404(db, folder_id)
-    await require_permission(db, user, "folder", folder_id, "viewer")
+    await require_action(db, user, "folder", folder_id, "traverse")
     path: list[BreadcrumbItem] = []
     current_id: uuid.UUID | None = folder_id
     while current_id:
@@ -576,7 +582,7 @@ async def get_folder_breadcrumb(
         folder = result.scalar_one_or_none()
         if not folder:
             break
-        if await can_access(db, user, "folder", folder.id, "viewer"):
+        if await can_navigate_folder(db, user, folder.id):
             path.append(BreadcrumbItem(id=str(folder.id), name=folder.name))
         current_id = folder.parent_id
     path.reverse()

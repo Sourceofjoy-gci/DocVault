@@ -18,7 +18,12 @@ from app.config import settings
 import app.models as models
 from app.core.storage import get_minio_client, get_bucket
 from app.models import User, FileRecord, FileVersion, Folder, LegalHold, FileStar, MetadataValue
-from app.services.permissions import PERMISSION_RANK, filter_accessible_files, require_permission
+from app.services.permissions import (
+    PERMISSION_RANK,
+    can_perform_action,
+    filter_accessible_files,
+    require_permission,
+)
 from app.services.metadata import parse_metadata_payload, validate_metadata_payload
 from app.services.zip_import import read_zip_entries
 from app.services.barcode import generate_qr_svg, normalize_barcode_format, normalize_barcode_value
@@ -818,14 +823,22 @@ async def list_trash(
 ):
     """List all trashed files for the current user across all workspaces."""
     result = await db.execute(
-        select(FileRecord).where(
-            and_(
-                FileRecord.uploaded_by == user.id,
-                FileRecord.is_deleted == True,  # noqa: E712
-            )
-        ).order_by(FileRecord.deleted_at.desc())
+        select(FileRecord)
+        .where(FileRecord.is_deleted == True)  # noqa: E712
+        .order_by(FileRecord.deleted_at.desc())
     )
-    records = result.scalars().all()
+    records = [
+        record
+        for record in result.scalars().all()
+        if await can_perform_action(
+            db,
+            user,
+            "file",
+            record.id,
+            "restore",
+            include_deleted=True,
+        )
+    ]
     return [
         FileInfoResponse(
             id=str(r.id),
@@ -1051,7 +1064,14 @@ async def get_file_info(
 ):
     """Return file metadata without downloading."""
     file_record = await get_file_or_404(db, file_id, include_deleted=True)
-    await require_permission(db, user, "file", file_record.id, "viewer", include_deleted=True)
+    accessible = await filter_accessible_files(
+        db,
+        user,
+        [file_record],
+        include_deleted=True,
+    )
+    if not accessible:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
     return file_info_response(file_record)
 
 

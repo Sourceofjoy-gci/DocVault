@@ -448,6 +448,98 @@ async def test_system_administrator_can_assign_roles_but_cannot_edit_estate_cont
 
 
 @pytest.mark.asyncio
+async def test_blank_station_estate_visibility_keeps_operational_and_global_view_scope(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    creator_headers, creator_id = await register_and_login(client, "blank-station-creator@test.com")
+    assigned_headers, assigned_id = await register_and_login(client, "blank-station-assigned@test.com")
+    assistant_headers, assistant_id = await register_and_login(client, "blank-station-assistant@test.com")
+    global_users: list[tuple[str, dict]] = []
+    for role_slug in ("system_administrator", "master", "deputy_master"):
+        headers, user_id = await register_and_login(client, f"blank-station-{role_slug}@test.com")
+        user = (
+            await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(user_id)))
+        ).scalar_one()
+        await rbac.assign_role_to_user(
+            db_session,
+            target_user_id=user.id,
+            role_slug=role_slug,
+            assigned_by=user.id,
+        )
+        global_users.append((role_slug, headers))
+
+    assigned_user = (
+        await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(assigned_id)))
+    ).scalar_one()
+    assistant_user = (
+        await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(assistant_id)))
+    ).scalar_one()
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=assigned_user.id,
+        role_slug="records_clerk",
+        assigned_by=assigned_user.id,
+    )
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=assistant_user.id,
+        role_slug="assistant_master",
+        assigned_by=assistant_user.id,
+    )
+    await stations.replace_station_assignments(db_session, assistant_user.id, ["mbabane"])
+
+    workspace = models.Workspace(
+        name="Blank station estate workspace",
+        type="records",
+        owner_id=uuid.UUID(creator_id),
+    )
+    db_session.add(workspace)
+    await db_session.flush()
+    folder = models.Folder(
+        name="Blank station estate",
+        workspace_id=workspace.id,
+        parent_id=None,
+        created_by_id=uuid.UUID(creator_id),
+    )
+    db_session.add(folder)
+    await db_session.flush()
+    estate_file = models.EstateFile(
+        workspace_id=workspace.id,
+        folder_id=folder.id,
+        estate_file_no="BLANK/1/2026",
+        deceased_first_names="Blank",
+        deceased_surname="Station",
+        deceased_full_name="Blank Station",
+        masters_number=None,
+        folder_name=folder.name,
+        metadata_payload={"file_identification": {"region_office": ""}},
+        scan_folders={},
+        created_by_id=uuid.UUID(creator_id),
+        assigned_to_id=uuid.UUID(assigned_id),
+    )
+    db_session.add(estate_file)
+    await db_session.commit()
+
+    for label, headers in [
+        ("creator", creator_headers),
+        ("assigned", assigned_headers),
+        *global_users,
+    ]:
+        details = await client.get(f"/api/v1/estate-files/{estate_file.id}", headers=headers)
+        listing = await client.get("/api/v1/estate-files", headers=headers)
+        assert details.status_code == 200, (label, details.text)
+        assert str(estate_file.id) in {item["id"] for item in listing.json()}
+
+    assistant_details = await client.get(
+        f"/api/v1/estate-files/{estate_file.id}", headers=assistant_headers
+    )
+    assistant_listing = await client.get("/api/v1/estate-files", headers=assistant_headers)
+    assert assistant_details.status_code == 404
+    assert str(estate_file.id) not in {item["id"] for item in assistant_listing.json()}
+
+
+@pytest.mark.asyncio
 async def test_records_clerk_can_update_physical_movement_but_cannot_verify(
     client: AsyncClient,
     db_session: AsyncSession,

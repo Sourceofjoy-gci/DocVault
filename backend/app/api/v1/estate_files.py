@@ -14,7 +14,7 @@ import app.models as models
 from app.api.deps import get_current_active_user, get_db
 from app.models import EstateFile, Folder, User, Workspace
 from app.services import rbac
-from app.services.permissions import can_access, require_permission
+from app.services.permissions import can_access, can_perform_action, require_permission
 
 router = APIRouter(prefix="/estate-files", tags=["estate-files"])
 
@@ -817,7 +817,7 @@ async def list_estate_files(
     """List estate records visible to the current user."""
     query = select(EstateFile).order_by(EstateFile.created_at.desc()).limit(limit)
     if workspace_id:
-        if not await can_access(db, user, "workspace", workspace_id, "viewer"):
+        if not await can_perform_action(db, user, "workspace", workspace_id, "traverse"):
             await rbac.require_permission(db, user, "file.view")
         query = query.where(EstateFile.workspace_id == workspace_id)
     if q:

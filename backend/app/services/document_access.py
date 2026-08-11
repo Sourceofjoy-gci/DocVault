@@ -217,7 +217,7 @@ async def _decision(
         return AccessDecision(True, "global_role", scope)
     if scope == "station" and action in AUTOMATIC_MANAGEMENT_ACTIONS:
         return AccessDecision(True, "station", scope)
-    if scope == "traversal" and action == "traverse":
+    if scope == "traversal" and action in {"discover", "traverse"}:
         return AccessDecision(True, "traversal", scope)
     return AccessDecision(False, None, scope)
 

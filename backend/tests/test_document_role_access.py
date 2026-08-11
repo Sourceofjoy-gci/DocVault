@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 import pytest
 from fastapi import HTTPException
+from httpx import AsyncClient
 from sqlalchemy import select
 
 import app.models as models
 from app.services import permissions, rbac, stations
+
+
+async def _register_and_login(client: AsyncClient, email: str) -> tuple[dict, uuid.UUID]:
+    await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "password123", "display_name": email.split("@", 1)[0]},
+    )
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "password123"},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    me = await client.get("/api/v1/auth/me", headers=headers)
+    return headers, uuid.UUID(me.json()["id"])
 
 
 async def _user(db_session, email: str, *, role: str = "viewer"):
@@ -340,3 +356,264 @@ async def test_require_action_hides_traversal_only_folder_for_non_traverse_actio
             db_session, assistant, "folder", resources["estate_container"].id, action
         )
     assert denied.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_document_discovery_and_navigation_follow_global_and_station_scope(
+    client: AsyncClient,
+    db_session,
+):
+    owner_headers, owner_id = await _register_and_login(client, "discovery-owner@test.com")
+    global_users: dict[str, tuple[dict, models.User]] = {}
+    for role_slug in ("system_administrator", "master", "deputy_master"):
+        headers, user_id = await _register_and_login(client, f"discovery-{role_slug}@test.com")
+        user = (
+            await db_session.execute(select(models.User).where(models.User.id == user_id))
+        ).scalar_one()
+        await _assign_role(db_session, user, role_slug)
+        global_users[role_slug] = (headers, user)
+
+    mbabane_headers, mbabane_id = await _register_and_login(client, "discovery-mbabane@test.com")
+    mbabane_assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == mbabane_id))
+    ).scalar_one()
+    await _assign_role(db_session, mbabane_assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, mbabane_id, ["mbabane"])
+
+    siteki_headers, siteki_id = await _register_and_login(client, "discovery-siteki@test.com")
+    siteki_assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == siteki_id))
+    ).scalar_one()
+    await _assign_role(db_session, siteki_assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, siteki_id, ["siteki"])
+
+    unrelated_headers, unrelated_id = await _register_and_login(client, "discovery-unrelated@test.com")
+    owner = (
+        await db_session.execute(select(models.User).where(models.User.id == owner_id))
+    ).scalar_one()
+    unrelated = (
+        await db_session.execute(select(models.User).where(models.User.id == unrelated_id))
+    ).scalar_one()
+
+    workspace = models.Workspace(name="Discovery estate records", type="records", owner_id=owner.id)
+    other_workspace = models.Workspace(name="Discovery second workspace", type="team", owner_id=unrelated.id)
+    db_session.add_all([workspace, other_workspace])
+    await db_session.flush()
+    estate_container = models.Folder(
+        name="Estate Files", workspace_id=workspace.id, parent_id=None, created_by_id=owner.id
+    )
+    generic_folder = models.Folder(
+        name="General Uploads", workspace_id=workspace.id, parent_id=None, created_by_id=owner.id
+    )
+    db_session.add_all([estate_container, generic_folder])
+    await db_session.flush()
+    mbabane_root = models.Folder(
+        name="Mbabane Estate", workspace_id=workspace.id, parent_id=estate_container.id, created_by_id=owner.id
+    )
+    siteki_root = models.Folder(
+        name="Siteki Estate", workspace_id=workspace.id, parent_id=estate_container.id, created_by_id=owner.id
+    )
+    db_session.add_all([mbabane_root, siteki_root])
+    await db_session.flush()
+    mbabane_scans = models.Folder(
+        name="Mbabane Scans", workspace_id=workspace.id, parent_id=mbabane_root.id, created_by_id=owner.id
+    )
+    db_session.add(mbabane_scans)
+    await db_session.flush()
+
+    for root, station in ((mbabane_root, "mbabane"), (siteki_root, "siteki")):
+        db_session.add(
+            models.EstateFile(
+                workspace_id=workspace.id,
+                folder_id=root.id,
+                estate_file_no=f"DISCOVERY/{station}",
+                deceased_first_names="Discovery",
+                deceased_surname="Estate",
+                deceased_full_name="Discovery Estate",
+                masters_number=None,
+                folder_name=root.name,
+                metadata_payload={"file_identification": {"region_office": station}},
+                scan_folders={},
+                created_by_id=owner.id,
+            )
+        )
+
+    def file_record(
+        name: str,
+        folder_id: uuid.UUID,
+        barcode: str,
+        *,
+        deleted: bool = False,
+    ) -> models.FileRecord:
+        return models.FileRecord(
+            name=name,
+            mime_type="text/plain",
+            size_bytes=1,
+            hash_sha256=uuid.uuid4().hex,
+            folder_id=folder_id,
+            uploaded_by=owner.id,
+            barcode_value=barcode,
+            barcode_format="code128",
+            barcode_detected_at=datetime.utcnow(),
+            is_deleted=deleted,
+            deleted_at=datetime.utcnow() if deleted else None,
+            lifecycle_state="in_trash" if deleted else "active",
+        )
+
+    active_files = {
+        "mbabane": file_record("discovery-mbabane.txt", mbabane_scans.id, "DISC-MBABANE"),
+        "siteki": file_record("discovery-siteki.txt", siteki_root.id, "DISC-SITEKI"),
+        "generic": file_record("discovery-generic.txt", generic_folder.id, "DISC-GENERIC"),
+        "container": file_record("discovery-container.txt", estate_container.id, "DISC-CONTAINER"),
+    }
+    deleted_files = {
+        "mbabane": file_record(
+            "discovery-trash-mbabane.txt", mbabane_scans.id, "TRASH-MBABANE", deleted=True
+        ),
+        "siteki": file_record(
+            "discovery-trash-siteki.txt", siteki_root.id, "TRASH-SITEKI", deleted=True
+        ),
+        "generic": file_record(
+            "discovery-trash-generic.txt", generic_folder.id, "TRASH-GENERIC", deleted=True
+        ),
+    }
+    db_session.add_all([*active_files.values(), *deleted_files.values()])
+    await db_session.flush()
+    for _role_slug, (_headers, global_user) in global_users.items():
+        for file_record_item in active_files.values():
+            db_session.add(models.FileStar(user_id=global_user.id, file_id=file_record_item.id))
+    for assistant in (mbabane_assistant, siteki_assistant):
+        for file_record_item in active_files.values():
+            db_session.add(models.FileStar(user_id=assistant.id, file_id=file_record_item.id))
+    await db_session.commit()
+
+    assert "assistant_master" in await rbac.effective_role_slugs(db_session, mbabane_assistant)
+    assert await stations.assigned_station_ids(db_session, mbabane_assistant.id) == {"mbabane"}
+    assert await permissions.automatic_scope(
+        db_session, mbabane_assistant, "workspace", workspace.id
+    ) == "traversal"
+
+    expected_workspace_ids = {str(workspace.id), str(other_workspace.id)}
+    expected_active_ids = {str(file_record_item.id) for file_record_item in active_files.values()}
+    expected_deleted_ids = {str(file_record_item.id) for file_record_item in deleted_files.values()}
+    navigable_folder_ids = {
+        str(estate_container.id),
+        str(generic_folder.id),
+        str(mbabane_root.id),
+        str(siteki_root.id),
+        str(mbabane_scans.id),
+    }
+
+    for role_slug, (headers, _global_user) in global_users.items():
+        workspace_response = await client.get("/api/v1/workspaces", headers=headers)
+        assert workspace_response.status_code == 200, (role_slug, workspace_response.text)
+        assert expected_workspace_ids <= {item["id"] for item in workspace_response.json()}
+
+        discovered_folder_ids: set[str] = set()
+        discovered_file_ids: set[str] = set()
+        root = await client.get("/api/v1/folders", params={"workspace_id": str(workspace.id)}, headers=headers)
+        assert root.status_code == 200, (role_slug, root.text)
+        discovered_folder_ids.update(item["id"] for item in root.json()["items"])
+        for folder_id in navigable_folder_ids:
+            details = await client.get(f"/api/v1/folders/{folder_id}", headers=headers)
+            contents = await client.get(f"/api/v1/folders/{folder_id}/contents", headers=headers)
+            assert details.status_code == 200, (role_slug, folder_id, details.text)
+            assert contents.status_code == 200, (role_slug, folder_id, contents.text)
+            for item in contents.json()["items"]:
+                if item["type"] == "folder":
+                    discovered_folder_ids.add(item["id"])
+                else:
+                    discovered_file_ids.add(item["id"])
+        assert navigable_folder_ids <= discovered_folder_ids
+        assert expected_active_ids <= discovered_file_ids
+
+        for file_record_item in active_files.values():
+            info = await client.get(f"/api/v1/files/{file_record_item.id}/info", headers=headers)
+            barcode = await client.get(f"/api/v1/files/barcode/{file_record_item.barcode_value}", headers=headers)
+            assert info.status_code == 200, (role_slug, file_record_item.name, info.text)
+            assert barcode.status_code == 200, (role_slug, file_record_item.name, barcode.text)
+
+        search = await client.get(
+            "/api/v1/search", params={"q": "discovery-", "size": 20}, headers=headers
+        )
+        starred = await client.get("/api/v1/files/starred", headers=headers)
+        trash = await client.get("/api/v1/files/trash", headers=headers)
+        shared = await client.get("/api/v1/files/shared-with-me", headers=headers)
+        assert search.status_code == 200, (role_slug, search.text)
+        assert {item["id"] for item in search.json()["items"]} == expected_active_ids
+        assert {item["id"] for item in starred.json()} == expected_active_ids
+        assert {item["id"] for item in trash.json()} == expected_deleted_ids
+        assert shared.json() == []
+
+    mbabane_workspace_response = await client.get("/api/v1/workspaces", headers=mbabane_headers)
+    assert str(workspace.id) in {item["id"] for item in mbabane_workspace_response.json()}
+    assert str(other_workspace.id) not in {item["id"] for item in mbabane_workspace_response.json()}
+
+    mbabane_root_contents = await client.get(
+        "/api/v1/folders", params={"workspace_id": str(workspace.id)}, headers=mbabane_headers
+    )
+    assert {item["id"] for item in mbabane_root_contents.json()["items"]} == {str(estate_container.id)}
+    container_details = await client.get(f"/api/v1/folders/{estate_container.id}", headers=mbabane_headers)
+    container_contents = await client.get(
+        f"/api/v1/folders/{estate_container.id}/contents", headers=mbabane_headers
+    )
+    container_tree = await client.get(f"/api/v1/folders/{estate_container.id}/tree", headers=mbabane_headers)
+    breadcrumb = await client.get(f"/api/v1/folders/{mbabane_scans.id}/breadcrumb", headers=mbabane_headers)
+    mbabane_contents = await client.get(f"/api/v1/folders/{mbabane_scans.id}/contents", headers=mbabane_headers)
+    assert container_details.status_code == 200, container_details.text
+    assert {item["id"] for item in container_contents.json()["items"]} == {str(mbabane_root.id)}
+    assert [item["id"] for item in container_tree.json()["children"]] == [str(mbabane_root.id)]
+    assert [item["id"] for item in breadcrumb.json()] == [
+        str(estate_container.id),
+        str(mbabane_root.id),
+        str(mbabane_scans.id),
+    ]
+    assert {item["id"] for item in mbabane_contents.json()["items"]} == {str(active_files["mbabane"].id)}
+
+    for key, file_record_item in active_files.items():
+        info = await client.get(f"/api/v1/files/{file_record_item.id}/info", headers=mbabane_headers)
+        barcode = await client.get(f"/api/v1/files/barcode/{file_record_item.barcode_value}", headers=mbabane_headers)
+        expected_status = 200 if key == "mbabane" else 404
+        assert info.status_code == expected_status, (key, info.text)
+        assert barcode.status_code == expected_status, (key, barcode.text)
+    assistant_search = await client.get(
+        "/api/v1/search", params={"q": "discovery-", "size": 20}, headers=mbabane_headers
+    )
+    assistant_starred = await client.get("/api/v1/files/starred", headers=mbabane_headers)
+    assistant_trash = await client.get("/api/v1/files/trash", headers=mbabane_headers)
+    assert {item["id"] for item in assistant_search.json()["items"]} == {str(active_files["mbabane"].id)}
+    assert {item["id"] for item in assistant_starred.json()} == {str(active_files["mbabane"].id)}
+    assert {item["id"] for item in assistant_trash.json()} == {str(deleted_files["mbabane"].id)}
+
+    siteki_contents = await client.get(
+        f"/api/v1/folders/{estate_container.id}/contents", headers=siteki_headers
+    )
+    assert {item["id"] for item in siteki_contents.json()["items"]} == {str(siteki_root.id)}
+
+    unrelated_workspaces = await client.get("/api/v1/workspaces", headers=unrelated_headers)
+    unrelated_info = await client.get(
+        f"/api/v1/files/{active_files['mbabane'].id}/info", headers=unrelated_headers
+    )
+    assert str(workspace.id) not in {item["id"] for item in unrelated_workspaces.json()}
+    assert unrelated_info.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_discovery_filter_uses_named_view_for_global_and_station_scopes(db_session):
+    resources = await _document_fixture(db_session)
+    master = await _user(db_session, "discovery-filter-master@test.com")
+    assistant = await _user(db_session, "discovery-filter-assistant@test.com")
+    await _assign_role(db_session, master, "master")
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+    candidates = [
+        resources["mbabane_file"],
+        resources["siteki_file"],
+        resources["generic_file"],
+        resources["estate_container_file"],
+    ]
+
+    assert await permissions.filter_accessible_files(db_session, master, candidates) == candidates
+    assert await permissions.filter_accessible_files(db_session, assistant, candidates) == [
+        resources["mbabane_file"]
+    ]

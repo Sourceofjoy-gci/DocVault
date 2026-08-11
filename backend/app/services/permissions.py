@@ -300,7 +300,7 @@ async def list_accessible_workspaces(db: AsyncSession, user) -> list:
     return [
         workspace
         for workspace in workspaces
-        if await can_access(db, user, "workspace", workspace.id)
+        if await can_perform_action(db, user, "workspace", workspace.id, "discover")
     ]
 
 
@@ -311,16 +311,28 @@ async def filter_accessible_files(
     required_level: str = "viewer",
     include_deleted: bool = False,
 ) -> list:
+    required_level = normalize_permission(required_level)
     return [
         file_record
         for file_record in files
-        if await can_access(
-            db,
-            user,
-            "file",
-            file_record.id,
-            required_level=required_level,
-            include_deleted=include_deleted,
+        if (
+            await can_perform_action(
+                db,
+                user,
+                "file",
+                file_record.id,
+                "view",
+                include_deleted=include_deleted,
+            )
+            if required_level == "viewer"
+            else await can_access(
+                db,
+                user,
+                "file",
+                file_record.id,
+                required_level=required_level,
+                include_deleted=include_deleted,
+            )
         )
     ]
 
