@@ -92,7 +92,8 @@ async def _document_fixture(db_session):
     mbabane_file = file_record("mbabane.txt", mbabane_nested.id)
     siteki_file = file_record("siteki.txt", siteki_root.id)
     generic_file = file_record("general.txt", generic_folder.id)
-    db_session.add_all([mbabane_file, siteki_file, generic_file])
+    estate_container_file = file_record("estate-container.txt", estate_container.id)
+    db_session.add_all([mbabane_file, siteki_file, generic_file, estate_container_file])
     await db_session.flush()
     return {
         "owner": owner,
@@ -104,6 +105,7 @@ async def _document_fixture(db_session):
         "mbabane_file": mbabane_file,
         "siteki_file": siteki_file,
         "generic_file": generic_file,
+        "estate_container_file": estate_container_file,
     }
 
 
@@ -155,6 +157,21 @@ async def test_assistant_station_scope_is_normalized_multi_station_and_never_lea
     assert await permissions.can_perform_action(db_session, assistant, "folder", resources["estate_container"].id, "traverse")
     assert not await permissions.can_perform_action(db_session, assistant, "folder", resources["estate_container"].id, "rename")
     assert await permissions.automatic_scope(db_session, assistant, "workspace", resources["workspace"].id) == "traversal"
+
+
+@pytest.mark.asyncio
+async def test_file_in_estate_container_does_not_inherit_folder_traversal_scope(db_session):
+    resources = await _document_fixture(db_session)
+    assistant = await _user(db_session, "container-file-assistant@test.com")
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+
+    assert await permissions.automatic_scope(
+        db_session, assistant, "file", resources["estate_container_file"].id
+    ) is None
+    assert not await permissions.can_perform_action(
+        db_session, assistant, "file", resources["estate_container_file"].id, "traverse"
+    )
 
 
 @pytest.mark.asyncio
@@ -305,3 +322,21 @@ async def test_require_action_uses_not_found_for_non_viewable_and_forbidden_for_
     with pytest.raises(HTTPException) as denied:
         await permissions.require_action(db_session, assistant, "file", resources["siteki_file"].id, "share")
     assert denied.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["view", "share"])
+async def test_require_action_hides_traversal_only_folder_for_non_traverse_actions(db_session, action):
+    resources = await _document_fixture(db_session)
+    assistant = await _user(db_session, f"traversal-only-{action}@test.com")
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+
+    assert await permissions.automatic_scope(
+        db_session, assistant, "folder", resources["estate_container"].id
+    ) == "traversal"
+    with pytest.raises(HTTPException) as denied:
+        await permissions.require_action(
+            db_session, assistant, "folder", resources["estate_container"].id, action
+        )
+    assert denied.value.status_code == 404

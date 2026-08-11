@@ -113,6 +113,8 @@ async def _station_scope_for_folder(
     db: AsyncSession,
     folder,
     assigned_stations: set[str],
+    *,
+    allow_traversal: bool = True,
 ) -> AutomaticScope | None:
     """Resolve station access only from estate roots in the folder's ancestry."""
     for ancestor in await _folder_ancestry(db, folder.id):
@@ -121,6 +123,9 @@ async def _station_scope_for_folder(
         ).scalar_one_or_none()
         if estate_file is not None and stations.estate_station_id(estate_file) in assigned_stations:
             return "station"
+
+    if not allow_traversal:
+        return None
 
     estates = (
         await db.execute(
@@ -171,7 +176,9 @@ async def automatic_scope(
         folder = await _resource(db, "folder", resource.folder_id, include_deleted=True)
         if folder is None:
             return None
-        return await _station_scope_for_folder(db, folder, assigned_stations)
+        return await _station_scope_for_folder(
+            db, folder, assigned_stations, allow_traversal=False
+        )
     return await _station_scope_for_folder(db, resource, assigned_stations)
 
 
@@ -243,9 +250,9 @@ async def require_action(
         return decision
     if not await permissions.resource_exists(db, resource_type, resource_id, include_deleted):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{resource_type.title()} not found")
-    ordinary_level = await permissions.get_effective_permission(
-        db, user, resource_type, resource_id, include_deleted
+    view_decision = await _decision(
+        db, user, resource_type, resource_id, "view", include_deleted
     )
-    if ordinary_level is None and decision.automatic_scope is None:
+    if not view_decision.allowed:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{resource_type.title()} not found")
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
