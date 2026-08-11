@@ -256,7 +256,7 @@ async def search(
                 mime_type_filter = type if "/" in type else f"{type}/"
 
             os_results: list[dict] = []
-            os_total = 0
+            os_total: int | None = 0
             raw_page = 1
             raw_page_size = 100
             while True:
@@ -276,7 +276,7 @@ async def search(
                     size=raw_page_size,
                 )
                 os_results.extend(raw_results)
-                if not raw_results or len(os_results) >= os_total:
+                if not raw_results or (os_total is not None and len(os_results) >= os_total):
                     break
                 raw_page += 1
             os_ids: list[uuid.UUID] = []

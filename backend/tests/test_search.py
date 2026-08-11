@@ -332,10 +332,10 @@ async def test_opensearch_fetches_authorized_page_and_accurate_total(
         db_session,
         names_match_query=False,
     )
-    indexed_records = [*inaccessible, *accessible]
+    indexed_records = [*[inaccessible[index % len(inaccessible)] for index in range(100)], *accessible]
     indexed_results = [
         {
-            "id": str(record.id),
+            "file_id": str(record.id),
             "name": f"indexed-pagination-{index}.txt",
             "mime_type": record.mime_type,
             "size_bytes": record.size_bytes,
@@ -348,16 +348,33 @@ async def test_opensearch_fetches_authorized_page_and_accurate_total(
     ]
 
     class SearchClient:
+        def __init__(self):
+            self.bodies: list[dict] = []
+
+        async def search(self, *, index: str, body: dict):
+            self.bodies.append(body)
+            start = body["from"]
+            results = indexed_results[start : start + body["size"]]
+            return {
+                "hits": {
+                    "total": {"value": 100, "relation": "gte"},
+                    "hits": [
+                        {"_source": result, "_score": 1.0}
+                        for result in results
+                    ],
+                }
+            }
+
         async def close(self):
             return None
 
-    async def fake_search_files(*, page: int, size: int, **_kwargs):
-        start = (page - 1) * size
-        return indexed_results[start : start + size], len(indexed_results)
+    async def skip_index_setup(_client):
+        return None
 
+    search_client = SearchClient()
     monkeypatch.setattr("app.api.v1.search.settings.OPENSEARCH_SEARCH_ENABLED", True)
-    monkeypatch.setattr("app.core.opensearch.get_opensearch_client", SearchClient)
-    monkeypatch.setattr("app.core.opensearch.search_files", fake_search_files)
+    monkeypatch.setattr("app.core.opensearch.ensure_index", skip_index_setup)
+    monkeypatch.setattr("app.core.opensearch.get_opensearch_client", lambda: search_client)
 
     response = await client.get(
         "/api/v1/search",
@@ -368,3 +385,4 @@ async def test_opensearch_fetches_authorized_page_and_accurate_total(
     assert response.status_code == 200, response.text
     assert response.json()["total"] == 2
     assert [item["id"] for item in response.json()["items"]] == [str(accessible[1].id)]
+    assert all(body["track_total_hits"] is True for body in search_client.bodies)
