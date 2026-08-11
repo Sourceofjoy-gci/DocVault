@@ -1,6 +1,7 @@
 """Business RBAC tests for estate digitisation."""
 
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -537,6 +538,75 @@ async def test_blank_station_estate_visibility_keeps_operational_and_global_view
     assistant_listing = await client.get("/api/v1/estate-files", headers=assistant_headers)
     assert assistant_details.status_code == 404
     assert str(estate_file.id) not in {item["id"] for item in assistant_listing.json()}
+
+
+@pytest.mark.asyncio
+async def test_estate_visibility_filters_station_scope_before_limit(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    _owner_headers, owner_id = await register_and_login(client, "estate-limit-owner@test.com")
+    assistant_headers, assistant_id = await register_and_login(client, "estate-limit-assistant@test.com")
+    assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(assistant_id)))
+    ).scalar_one()
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=assistant.id,
+        role_slug="assistant_master",
+        assigned_by=assistant.id,
+    )
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+
+    workspace = models.Workspace(
+        name="Estate visibility limit",
+        type="records",
+        owner_id=uuid.UUID(owner_id),
+    )
+    db_session.add(workspace)
+    await db_session.flush()
+    base_time = datetime(2026, 1, 1)
+
+    async def estate_record(station: str, sequence: int, created_at: datetime):
+        folder = models.Folder(
+            name=f"Estate {station} {sequence}",
+            workspace_id=workspace.id,
+            parent_id=None,
+            created_by_id=uuid.UUID(owner_id),
+        )
+        db_session.add(folder)
+        await db_session.flush()
+        record = models.EstateFile(
+            workspace_id=workspace.id,
+            folder_id=folder.id,
+            estate_file_no=f"LIMIT/{station}/{sequence}",
+            deceased_first_names="Estate",
+            deceased_surname="Pagination",
+            deceased_full_name="Estate Pagination",
+            masters_number=None,
+            folder_name=folder.name,
+            metadata_payload={"file_identification": {"region_office": station}},
+            scan_folders={},
+            created_by_id=uuid.UUID(owner_id),
+            created_at=created_at,
+            updated_at=created_at,
+        )
+        db_session.add(record)
+        return record
+
+    for sequence in range(3):
+        await estate_record("siteki", sequence, base_time + timedelta(days=10 - sequence))
+    mbabane_record = await estate_record("mbabane", 1, base_time + timedelta(days=1))
+    await db_session.commit()
+
+    response = await client.get(
+        "/api/v1/estate-files",
+        params={"limit": 1},
+        headers=assistant_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in response.json()] == [str(mbabane_record.id)]
 
 
 @pytest.mark.asyncio

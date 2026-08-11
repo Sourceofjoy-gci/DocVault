@@ -124,9 +124,8 @@ async def _postgres_search(
         "modified": FileRecord.updated_at,
     }.get(sort, FileRecord.updated_at.desc())
 
-    candidate_limit = min(1000, page * size * 5)
     result = await db.execute(
-        select(FileRecord).where(and_(*filters)).order_by(order_col).limit(candidate_limit)
+        select(FileRecord).where(and_(*filters)).order_by(order_col)
     )
     records = await filter_accessible_files(db, user, result.scalars().all())
     total = len(records)
@@ -256,21 +255,30 @@ async def search(
             if type and type != "folder":
                 mime_type_filter = type if "/" in type else f"{type}/"
 
-            os_results, os_total = await search_files(
-                client=client,
-                q=q,
-                mime_type=mime_type_filter,
-                workspace_id=workspace or None,
-                folder_id=folder or None,
-                tags=tags_list,
-                size_min=size_min,
-                size_max=size_max,
-                date_from=date_from.isoformat() if date_from else None,
-                date_to=date_to.isoformat() if date_to else None,
-                sort=sort,
-                page=page,
-                size=size,
-            )
+            os_results: list[dict] = []
+            os_total = 0
+            raw_page = 1
+            raw_page_size = 100
+            while True:
+                raw_results, os_total = await search_files(
+                    client=client,
+                    q=q,
+                    mime_type=mime_type_filter,
+                    workspace_id=workspace or None,
+                    folder_id=folder or None,
+                    tags=tags_list,
+                    size_min=size_min,
+                    size_max=size_max,
+                    date_from=date_from.isoformat() if date_from else None,
+                    date_to=date_to.isoformat() if date_to else None,
+                    sort=sort,
+                    page=raw_page,
+                    size=raw_page_size,
+                )
+                os_results.extend(raw_results)
+                if not raw_results or len(os_results) >= os_total:
+                    break
+                raw_page += 1
             os_ids: list[uuid.UUID] = []
             for result_item in os_results:
                 try:
@@ -286,6 +294,9 @@ async def search(
                 allowed_ids = {str(record.id) for record in allowed_records}
             filtered_results = [result_item for result_item in os_results if result_item.get("id") in allowed_ids]
             if filtered_results:
+                accessible_total = len(filtered_results)
+                skip = (page - 1) * size
+                filtered_results = filtered_results[skip : skip + size]
                 items = [
                     SearchResultItem(
                         id=r["id"], name=r["name"], mime_type=r["mime_type"],
@@ -295,7 +306,7 @@ async def search(
                     )
                     for r in filtered_results
                 ]
-                return SearchResponse(items=items, total=len(filtered_results), query=q)
+                return SearchResponse(items=items, total=accessible_total, query=q)
             logger.info("OpenSearch returned no accessible results; falling back to PostgreSQL")
         except Exception:
             logger.warning("OpenSearch search failed; falling back to PostgreSQL", exc_info=True)
