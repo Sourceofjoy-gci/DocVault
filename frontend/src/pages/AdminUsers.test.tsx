@@ -87,8 +87,10 @@ describe('AdminUsers station assignments', () => {
 
     expect(await screen.findByRole('group', { name: 'Station Assignments' })).toBeTruthy();
     expect(screen.getByLabelText("Pigg's Peak")).toBeTruthy();
-    expect((screen.getByLabelText('Mbabane') as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('Manzini') as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => {
+      expect((screen.getByLabelText('Mbabane') as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByLabelText('Manzini') as HTMLInputElement).checked).toBe(true);
+    });
 
     fireEvent.click(screen.getByLabelText('Manzini'));
     fireEvent.click(screen.getByLabelText("Pigg's Peak"));

@@ -235,6 +235,51 @@ async def test_viewer_file_filter_batches_authorization_queries(db_session):
 
 
 @pytest.mark.asyncio
+async def test_batched_viewer_filter_preserves_deleted_resource_policy(db_session):
+    resources = await _document_fixture(db_session)
+    global_user = await _user(db_session, "deleted-filter-global@test.com")
+    await _assign_role(db_session, global_user, "master")
+    resources["mbabane_file"].is_deleted = True
+    resources["mbabane_file"].deleted_at = datetime.utcnow()
+    await db_session.flush()
+
+    candidates = [resources["mbabane_file"], resources["siteki_file"]]
+    assert await permissions.filter_accessible_files(
+        db_session, global_user, candidates
+    ) == [resources["siteki_file"]]
+    assert await permissions.filter_accessible_files(
+        db_session, global_user, candidates, include_deleted=True
+    ) == candidates
+
+    ordinary_user = await _user(db_session, "deleted-filter-ordinary@test.com")
+    resources["mbabane_file"].is_deleted = False
+    resources["mbabane_file"].deleted_at = None
+    resources["mbabane_nested"].is_deleted = True
+    resources["mbabane_nested"].deleted_at = datetime.utcnow()
+    db_session.add(
+        models.WorkspaceMember(
+            workspace_id=resources["workspace"].id,
+            user_id=ordinary_user.id,
+            permission_level="viewer",
+            created_by_id=resources["owner"].id,
+        )
+    )
+    await db_session.flush()
+
+    expected = [
+        file_record
+        for file_record in candidates
+        if await permissions.can_perform_action(
+            db_session, ordinary_user, "file", file_record.id, "view"
+        )
+    ]
+    assert expected == [resources["siteki_file"]]
+    assert await permissions.filter_accessible_files(
+        db_session, ordinary_user, candidates
+    ) == expected
+
+
+@pytest.mark.asyncio
 async def test_folder_trash_uses_role_and_station_restore_scope(client: AsyncClient, db_session):
     resources = await _document_fixture(db_session)
     master_headers, master_id = await _register_and_login(client, "folder-trash-master@test.com")

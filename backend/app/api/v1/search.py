@@ -314,7 +314,10 @@ async def search(
                 allowed_ids: set[str] = set()
                 if os_ids:
                     record_result = await db.execute(
-                        select(FileRecord).where(FileRecord.id.in_(os_ids))
+                        select(FileRecord).where(
+                            FileRecord.id.in_(os_ids),
+                            FileRecord.is_deleted == False,  # noqa: E712
+                        )
                     )
                     allowed_records = await filter_accessible_files(
                         db, user, record_result.scalars().all()

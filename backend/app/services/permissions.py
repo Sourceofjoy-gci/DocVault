@@ -328,6 +328,13 @@ async def filter_accessible_files(
         ]
     if not candidates:
         return []
+    candidates = [
+        file_record
+        for file_record in candidates
+        if include_deleted or not file_record.is_deleted
+    ]
+    if not candidates:
+        return []
 
     from app.services import stations
     from app.services.document_access import GLOBAL_DOCUMENT_ROLES
@@ -439,15 +446,32 @@ async def filter_accessible_files(
         ancestors = ancestor_folders(file_record.folder_id)
         folder = ancestors[0] if ancestors else None
         workspace = workspace_by_id.get(folder.workspace_id) if folder else None
+        folder_allows_inheritance = folder is not None and (
+            include_deleted or not folder.is_deleted
+        )
+        workspace_allows_inheritance = workspace is not None and (
+            include_deleted or not workspace.is_deleted
+        )
         ordinary_access = (
             file_record.uploaded_by == user.id
-            or (folder is not None and folder.created_by_id == user.id)
-            or (workspace is not None and workspace.owner_id == user.id)
-            or (folder is not None and folder.workspace_id in member_workspace_ids)
-            or ("file", file_record.id) in granted_resources
-            or any(("folder", ancestor.id) in granted_resources for ancestor in ancestors)
+            or (folder_allows_inheritance and folder.created_by_id == user.id)
+            or (workspace_allows_inheritance and workspace.owner_id == user.id)
             or (
-                folder is not None
+                folder_allows_inheritance
+                and workspace_allows_inheritance
+                and folder.workspace_id in member_workspace_ids
+            )
+            or ("file", file_record.id) in granted_resources
+            or (
+                folder_allows_inheritance
+                and any(
+                    ("folder", ancestor.id) in granted_resources
+                    for ancestor in ancestors
+                )
+            )
+            or (
+                folder_allows_inheritance
+                and workspace_allows_inheritance
                 and ("workspace", folder.workspace_id) in granted_resources
             )
         )
