@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import uuid
 from datetime import datetime
 
@@ -12,6 +13,17 @@ from sqlalchemy import select
 
 import app.models as models
 from app.services import permissions, rbac, stations
+
+
+class _RoleActionStorage:
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+
+    def put_object(self, Bucket, Key, Body, ContentLength, ContentType):
+        self.objects[Key] = Body.read()
+
+    def get_object(self, Bucket, Key):
+        return {"Body": io.BytesIO(self.objects.get(Key, b"role-action-file"))}
 
 
 async def _register_and_login(client: AsyncClient, email: str) -> tuple[dict, uuid.UUID]:
@@ -117,6 +129,7 @@ async def _document_fixture(db_session):
         "estate_container": estate_container,
         "generic_folder": generic_folder,
         "mbabane_root": mbabane_root,
+        "mbabane_nested": mbabane_nested,
         "siteki_root": siteki_root,
         "mbabane_file": mbabane_file,
         "siteki_file": siteki_file,
@@ -356,6 +369,448 @@ async def test_require_action_hides_traversal_only_folder_for_non_traverse_actio
             db_session, assistant, "folder", resources["estate_container"].id, action
         )
     assert denied.value.status_code == 404
+
+
+async def _role_action_api_fixture(
+    client: AsyncClient,
+    db_session,
+    monkeypatch,
+    role_slug: str,
+) -> dict:
+    resources = await _document_fixture(db_session)
+    actor_headers, actor_id = await _register_and_login(
+        client, f"role-action-matrix-{role_slug}@test.com"
+    )
+    _recipient_headers, recipient_id = await _register_and_login(
+        client, f"role-action-matrix-recipient-{role_slug}@test.com"
+    )
+    actor = (
+        await db_session.execute(select(models.User).where(models.User.id == actor_id))
+    ).scalar_one()
+    await _assign_role(db_session, actor, role_slug)
+    if role_slug == "assistant_master":
+        await stations.replace_station_assignments(db_session, actor.id, ["mbabane"])
+        file_record = resources["mbabane_file"]
+        managed_folder = resources["mbabane_nested"]
+        destination = resources["mbabane_nested"]
+        folder_destination = resources["mbabane_root"]
+    else:
+        file_record = resources["generic_file"]
+        managed_folder = resources["generic_folder"]
+        destination = resources["siteki_root"]
+        folder_destination = resources["estate_container"]
+
+    file_record.mime_type = "image/png"
+    file_record.barcode_value = f"ROLE-{role_slug}"
+    file_record.barcode_format = "code128"
+    file_record.barcode_detected_at = datetime.utcnow()
+    version = models.FileVersion(
+        file_id=file_record.id,
+        version_number=1,
+        storage_key=f"{file_record.id}/1",
+        size_bytes=16,
+        hash_sha256=uuid.uuid4().hex,
+        created_by_id=resources["owner"].id,
+        change_note=None,
+        virus_scan_status="clean",
+    )
+    db_session.add(version)
+    await db_session.flush()
+    file_record.current_version_id = version.id
+    await db_session.commit()
+    storage = _RoleActionStorage()
+    storage.objects[version.storage_key] = b"role-action-file"
+    monkeypatch.setattr("app.api.v1.files.get_minio_client", lambda: storage)
+    monkeypatch.setattr("app.api.v1.files.get_bucket", lambda: "docuvault")
+    monkeypatch.setattr("app.api.v1.files.queue_virus_scan", lambda _version_id: None)
+    monkeypatch.setattr("app.api.v1.files.task_index_file", None)
+    monkeypatch.setattr("app.api.v1.files.log_audit", None)
+    return {
+        "headers": actor_headers,
+        "recipient_id": recipient_id,
+        "file": file_record,
+        "managed_folder": managed_folder,
+        "destination": destination,
+        "folder_destination": folder_destination,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "role_slug", ["system_administrator", "master", "deputy_master", "assistant_master"]
+)
+async def test_role_action_read_and_stream_api_matrix(
+    client: AsyncClient,
+    db_session,
+    monkeypatch,
+    role_slug,
+):
+    fixture = await _role_action_api_fixture(client, db_session, monkeypatch, role_slug)
+    actor_headers = fixture["headers"]
+    file_id = str(fixture["file"].id)
+
+    assert (await client.get(f"/api/v1/files/{file_id}/info", headers=actor_headers)).status_code == 200
+    assert (await client.get(f"/api/v1/files/{file_id}/barcode", headers=actor_headers)).status_code == 200
+    assert (await client.get(f"/api/v1/files/{file_id}/versions", headers=actor_headers)).status_code == 200
+    assert (await client.post(f"/api/v1/files/{file_id}/star", headers=actor_headers)).status_code == 201
+    assert (await client.delete(f"/api/v1/files/{file_id}/star", headers=actor_headers)).status_code == 204
+    assert (await client.get(f"/api/v1/files/{file_id}", headers=actor_headers)).status_code == 200
+    assert (await client.get(f"/api/v1/files/{file_id}/preview", headers=actor_headers)).status_code == 200
+    assert (
+        await client.get(f"/api/v1/files/{file_id}/preview/content", headers=actor_headers)
+    ).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "role_slug", ["system_administrator", "master", "deputy_master", "assistant_master"]
+)
+async def test_role_action_version_upload_api_matrix(
+    client: AsyncClient,
+    db_session,
+    monkeypatch,
+    role_slug,
+):
+    fixture = await _role_action_api_fixture(client, db_session, monkeypatch, role_slug)
+    actor_headers = fixture["headers"]
+    file_id = str(fixture["file"].id)
+
+    assert (
+        await client.post(
+            f"/api/v1/files/{file_id}/versions",
+            files={"file": ("version-2.png", io.BytesIO(b"role-action-version"), "image/png")},
+            data={"change_note": "role action"},
+            headers=actor_headers,
+        )
+    ).status_code == 201
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "role_slug", ["system_administrator", "master", "deputy_master", "assistant_master"]
+)
+async def test_role_action_management_api_matrix(
+    client: AsyncClient,
+    db_session,
+    monkeypatch,
+    role_slug,
+):
+    fixture = await _role_action_api_fixture(client, db_session, monkeypatch, role_slug)
+    actor_headers = fixture["headers"]
+    recipient_id = fixture["recipient_id"]
+    file_id = str(fixture["file"].id)
+    destination = fixture["destination"]
+    managed_folder = fixture["managed_folder"]
+    folder_destination = fixture["folder_destination"]
+
+    assert (
+        await client.patch(
+            f"/api/v1/files/{file_id}",
+            json={"name": f"renamed-{role_slug}.png"},
+            headers=actor_headers,
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/files/{file_id}/move",
+            json={"folder_id": str(destination.id)},
+            headers=actor_headers,
+        )
+    ).status_code == 200
+    grant = await client.post(
+        "/api/v1/permissions",
+        json={
+            "subject_type": "user",
+            "subject_id": str(recipient_id),
+            "resource_type": "file",
+            "resource_id": file_id,
+            "permission_level": "viewer",
+        },
+        headers=actor_headers,
+    )
+    assert grant.status_code == 201, grant.text
+    listed = await client.get(f"/api/v1/permissions/file/{file_id}", headers=actor_headers)
+    assert listed.status_code == 200
+    assert {item["id"] for item in listed.json()} == {grant.json()["id"]}
+    assert (
+        await client.delete(f"/api/v1/permissions/{grant.json()['id']}", headers=actor_headers)
+    ).status_code == 204
+    assert (await client.delete(f"/api/v1/files/{file_id}", headers=actor_headers)).status_code == 200
+    assert (await client.post(f"/api/v1/files/{file_id}/restore", headers=actor_headers)).status_code == 200
+
+    folder_id = str(managed_folder.id)
+    assert (
+        await client.patch(
+            f"/api/v1/folders/{folder_id}",
+            json={"name": f"Managed {role_slug}"},
+            headers=actor_headers,
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/folders/{folder_id}/move",
+            json={"new_parent_id": str(folder_destination.id)},
+            headers=actor_headers,
+        )
+    ).status_code == 200
+    assert (await client.delete(f"/api/v1/folders/{folder_id}", headers=actor_headers)).status_code == 200
+    assert (
+        await client.post(f"/api/v1/folders/{folder_id}/restore", headers=actor_headers)
+    ).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role_slug", ["master", "assistant_master"])
+async def test_automatic_share_cannot_create_grants_for_excluded_actions(
+    client: AsyncClient,
+    db_session,
+    role_slug,
+):
+    resources = await _document_fixture(db_session)
+    actor_headers, actor_id = await _register_and_login(
+        client, f"automatic-share-{role_slug}@test.com"
+    )
+    actor = (
+        await db_session.execute(select(models.User).where(models.User.id == actor_id))
+    ).scalar_one()
+    await _assign_role(db_session, actor, role_slug)
+    if role_slug == "assistant_master":
+        await stations.replace_station_assignments(db_session, actor.id, ["mbabane"])
+        file_record = resources["mbabane_file"]
+    else:
+        file_record = resources["generic_file"]
+    await db_session.commit()
+
+    direct_grant = await client.post(
+        "/api/v1/permissions",
+        json={
+            "subject_type": "user",
+            "subject_id": str(actor.id),
+            "resource_type": "file",
+            "resource_id": str(file_record.id),
+            "permission_level": "contributor",
+        },
+        headers=actor_headers,
+    )
+    group = await client.post(
+        "/api/v1/permissions/groups",
+        json={"name": f"Automatic share {role_slug}"},
+        headers=actor_headers,
+    )
+    group_grant = await client.post(
+        "/api/v1/permissions",
+        json={
+            "subject_type": "group",
+            "subject_id": group.json()["id"],
+            "resource_type": "file",
+            "resource_id": str(file_record.id),
+            "permission_level": "manager",
+        },
+        headers=actor_headers,
+    )
+
+    assert direct_grant.status_code == 403
+    assert group_grant.status_code == 403
+    grants = (
+        await db_session.execute(
+            select(models.ResourcePermission).where(
+                models.ResourcePermission.resource_id == file_record.id
+            )
+        )
+    ).scalars().all()
+    assert grants == []
+
+
+@pytest.mark.asyncio
+async def test_station_role_cannot_move_managed_folder_to_traversal_only_workspace_root(
+    client: AsyncClient,
+    db_session,
+):
+    resources = await _document_fixture(db_session)
+    assistant_headers, assistant_id = await _register_and_login(
+        client, "move-to-root-assistant@test.com"
+    )
+    assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == assistant_id))
+    ).scalar_one()
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+    await db_session.commit()
+
+    response = await client.post(
+        f"/api/v1/folders/{resources['mbabane_nested'].id}/move",
+        json={"new_parent_id": None},
+        headers=assistant_headers,
+    )
+
+    assert response.status_code in {403, 404}
+    await db_session.refresh(resources["mbabane_nested"])
+    assert resources["mbabane_nested"].parent_id == resources["mbabane_root"].id
+
+
+@pytest.mark.asyncio
+async def test_station_role_cannot_restore_traversal_only_deleted_ancestor(
+    client: AsyncClient,
+    db_session,
+):
+    resources = await _document_fixture(db_session)
+    assistant_headers, assistant_id = await _register_and_login(
+        client, "restore-ancestor-assistant@test.com"
+    )
+    assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == assistant_id))
+    ).scalar_one()
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+    resources["mbabane_nested"].is_deleted = True
+    resources["mbabane_nested"].deleted_at = datetime.utcnow()
+    resources["estate_container"].is_deleted = True
+    resources["estate_container"].deleted_at = datetime.utcnow()
+    await db_session.commit()
+
+    response = await client.post(
+        f"/api/v1/folders/{resources['mbabane_nested'].id}/restore",
+        headers=assistant_headers,
+    )
+
+    assert response.status_code in {403, 404}
+    await db_session.refresh(resources["mbabane_nested"])
+    await db_session.refresh(resources["estate_container"])
+    assert resources["mbabane_nested"].is_deleted is True
+    assert resources["estate_container"].is_deleted is True
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_boundary_and_audit_survive_file_and_folder_deletion(
+    client: AsyncClient,
+    db_session,
+):
+    resources = await _document_fixture(db_session)
+    master_headers, master_id = await _register_and_login(client, "permanent-master@test.com")
+    sysadmin_headers, sysadmin_id = await _register_and_login(
+        client, "permanent-system-administrator@test.com"
+    )
+    _target_headers, target_id = await _register_and_login(client, "permanent-target@test.com")
+    assistant_headers, assistant_id = await _register_and_login(
+        client, "permanent-assistant@test.com"
+    )
+    master = (
+        await db_session.execute(select(models.User).where(models.User.id == master_id))
+    ).scalar_one()
+    sysadmin = (
+        await db_session.execute(select(models.User).where(models.User.id == sysadmin_id))
+    ).scalar_one()
+    assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == assistant_id))
+    ).scalar_one()
+    await _assign_role(db_session, master, "master")
+    await _assign_role(db_session, sysadmin, "system_administrator")
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+    nested_folder = models.Folder(
+        name="Nested permanent delete",
+        parent_id=resources["generic_folder"].id,
+        workspace_id=resources["workspace"].id,
+        created_by_id=resources["owner"].id,
+    )
+    db_session.add(nested_folder)
+    await db_session.flush()
+    nested_file = models.FileRecord(
+        name="nested-permanent.txt",
+        mime_type="text/plain",
+        size_bytes=1,
+        hash_sha256=uuid.uuid4().hex,
+        folder_id=nested_folder.id,
+        uploaded_by=resources["owner"].id,
+    )
+    db_session.add(nested_file)
+    await db_session.flush()
+    resources["generic_file"].is_deleted = True
+    resources["generic_file"].deleted_at = datetime.utcnow()
+    resources["generic_folder"].is_deleted = True
+    resources["generic_folder"].deleted_at = datetime.utcnow()
+    await db_session.commit()
+
+    assert (
+        await client.delete(
+            f"/api/v1/files/{resources['generic_file'].id}/permanent", headers=master_headers
+        )
+    ).status_code == 403
+    assert (
+        await client.delete(
+            f"/api/v1/folders/{resources['generic_folder'].id}/permanent",
+            headers=master_headers,
+        )
+    ).status_code == 403
+    assert (
+        await client.post(
+            f"/api/v1/files/{resources['mbabane_file'].id}/transfer-ownership",
+            json={"new_owner_id": str(target_id)},
+            headers=master_headers,
+        )
+    ).status_code == 403
+    assert (
+        await client.post(
+            "/api/v1/files/upload",
+            files={"file": ("forbidden.txt", io.BytesIO(b"forbidden"), "text/plain")},
+            data={"folder_id": str(resources["mbabane_root"].id)},
+            headers=assistant_headers,
+        )
+    ).status_code in {403, 404}
+
+    file_id = resources["generic_file"].id
+    file_name = resources["generic_file"].name
+    file_owner_id = resources["generic_file"].uploaded_by
+    folder_id = resources["generic_folder"].id
+    folder_name = resources["generic_folder"].name
+    folder_creator_id = resources["generic_folder"].created_by_id
+    assert (
+        await client.delete(f"/api/v1/files/{file_id}/permanent", headers=sysadmin_headers)
+    ).status_code == 204
+    assert (
+        await client.delete(f"/api/v1/folders/{folder_id}/permanent", headers=sysadmin_headers)
+    ).status_code == 204
+
+    entries = (
+        await db_session.execute(
+            select(models.AuditEntry).where(
+                models.AuditEntry.action.in_(
+                    ("file.permanently_deleted", "folder.permanently_deleted")
+                )
+            )
+        )
+    ).scalars().all()
+    entries_by_resource = {(entry.action, entry.resource_id): entry for entry in entries}
+    file_entry = entries_by_resource[("file.permanently_deleted", file_id)]
+    assert file_entry.user_id == sysadmin.id
+    assert file_entry.resource_id == file_id
+    assert file_entry.metadata_ == {
+        "name": file_name,
+        "owner_id": str(file_owner_id),
+        "authorization_source": "global_role",
+    }
+    folder_entry = entries_by_resource[("folder.permanently_deleted", folder_id)]
+    assert folder_entry.user_id == sysadmin.id
+    assert folder_entry.resource_id == folder_id
+    assert folder_entry.metadata_ == {
+        "name": folder_name,
+        "creator_id": str(folder_creator_id),
+        "authorization_source": "global_role",
+    }
+    nested_folder_entry = entries_by_resource[
+        ("folder.permanently_deleted", nested_folder.id)
+    ]
+    assert nested_folder_entry.metadata_ == {
+        "name": nested_folder.name,
+        "creator_id": str(nested_folder.created_by_id),
+        "authorization_source": "global_role",
+    }
+    nested_file_entry = entries_by_resource[("file.permanently_deleted", nested_file.id)]
+    assert nested_file_entry.metadata_ == {
+        "name": nested_file.name,
+        "owner_id": str(nested_file.uploaded_by),
+        "authorization_source": "global_role",
+    }
 
 
 @pytest.mark.asyncio

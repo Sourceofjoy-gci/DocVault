@@ -446,8 +446,8 @@ async def test_system_administrator_discovers_documents_without_ordinary_resourc
     assert contents_response.status_code == 200
     assert [item["id"] for item in contents_response.json()["items"]] == [file_id]
     assert info_response.status_code == 200
-    assert download_response.status_code in {403, 404}
-    assert rename_response.status_code in {403, 404}
+    assert download_response.status_code == 200
+    assert rename_response.status_code == 200
     assert group.json()["id"] not in {item["id"] for item in groups_response.json()}
     assert add_self_response.status_code == 403
     assert workspace_update.status_code == 403

@@ -4,6 +4,9 @@ import io
 import pytest
 from unittest.mock import MagicMock
 from httpx import AsyncClient
+from sqlalchemy import select
+
+import app.models as models
 
 
 # ── Helpers (same pattern as test_folder.py) ───────────────────────────────────
@@ -37,6 +40,14 @@ async def create_folder(client: AsyncClient, headers: dict, ws_id: str, name: st
         headers=headers,
     )
     return resp.json()["id"]
+
+
+async def set_legacy_role(db_session, email: str, role: str) -> None:
+    user = (
+        await db_session.execute(select(models.User).where(models.User.email == email))
+    ).scalar_one()
+    user.role = role
+    await db_session.commit()
 
 
 # ── MinIO mock helper ───────────────────────────────────────────────────────────
@@ -464,9 +475,12 @@ async def test_restore_file(client: AsyncClient, mock_minio):
 
 
 @pytest.mark.asyncio
-async def test_permanent_delete_file_removes_trashed_file(client: AsyncClient, mock_minio):
+async def test_permanent_delete_file_removes_trashed_file(
+    client: AsyncClient, db_session, mock_minio
+):
     """Permanent delete removes a trashed file from the application."""
     headers = await get_auth_headers(client, "permanent-file@test.com")
+    await set_legacy_role(db_session, "permanent-file@test.com", "admin")
     ws_id = await create_workspace(client, headers)
     folder_id = await create_folder(client, headers, ws_id)
 
@@ -487,9 +501,12 @@ async def test_permanent_delete_file_removes_trashed_file(client: AsyncClient, m
 
 
 @pytest.mark.asyncio
-async def test_permanent_delete_folder_blocks_files_under_legal_hold(client: AsyncClient, mock_minio):
+async def test_permanent_delete_folder_blocks_files_under_legal_hold(
+    client: AsyncClient, db_session, mock_minio
+):
     """Permanent folder delete refuses to delete contained files under active legal hold."""
     headers = await get_auth_headers(client, "permanent-folder-hold@test.com")
+    await set_legacy_role(db_session, "permanent-folder-hold@test.com", "admin")
     ws_id = await create_workspace(client, headers)
     folder_id = await create_folder(client, headers, ws_id)
 

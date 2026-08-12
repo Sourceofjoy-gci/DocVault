@@ -10,11 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, get_current_active_user, is_records_administrator
 import app.models as models
 from app.services.permissions import (
+    PERMISSION_RANK,
     VALID_PERMISSION_LEVELS,
     VALID_RESOURCE_TYPES,
     VALID_SUBJECT_TYPES,
     normalize_permission,
-    require_permission,
+    require_action,
 )
 
 router = APIRouter(prefix="/permissions", tags=["permissions"])
@@ -158,7 +159,16 @@ async def grant_permission(
     user=Depends(get_current_active_user),
 ):
     """Grant or update a user/group permission on a workspace, folder, or file."""
-    await require_permission(db, user, data.resource_type, data.resource_id, "manager")
+    decision = await require_action(db, user, data.resource_type, data.resource_id, "share")
+    permission_level = normalize_permission(data.permission_level)
+    if (
+        decision.source != "ordinary"
+        and PERMISSION_RANK[permission_level] > PERMISSION_RANK["downloader"]
+    ):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Automatic role access may grant only viewer, commenter, or downloader permissions",
+        )
 
     if not await _subject_exists(db, data.subject_type, data.subject_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Subject not found")
@@ -175,7 +185,7 @@ async def grant_permission(
     )
     permission = existing_result.scalar_one_or_none()
     if permission:
-        permission.permission_level = normalize_permission(data.permission_level)
+        permission.permission_level = permission_level
         permission.granted_by_id = user.id
         audit_action = "permission.update"
     else:
@@ -184,7 +194,7 @@ async def grant_permission(
             subject_id=data.subject_id,
             resource_type=data.resource_type,
             resource_id=data.resource_id,
-            permission_level=normalize_permission(data.permission_level),
+            permission_level=permission_level,
             granted_by_id=user.id,
         )
         db.add(permission)
@@ -208,7 +218,7 @@ async def list_resource_permissions(
     if resource_type not in VALID_RESOURCE_TYPES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unsupported resource_type")
 
-    await require_permission(db, user, resource_type, resource_id, "manager")
+    await require_action(db, user, resource_type, resource_id, "share")
     result = await db.execute(
         select(models.ResourcePermission).where(
             and_(
@@ -260,7 +270,7 @@ async def revoke_permission(
     if not permission:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Permission not found")
 
-    await require_permission(db, user, permission.resource_type, permission.resource_id, "manager")
+    await require_action(db, user, permission.resource_type, permission.resource_id, "share")
     await _audit_permission_change(db, user, "permission.revoke", permission)
     await db.delete(permission)
     await db.commit()
