@@ -2,6 +2,10 @@
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from app.models import User
+from app.services import rbac
 
 
 async def get_auth_headers(client: AsyncClient, email: str, password: str = "password123") -> dict:
@@ -465,9 +469,21 @@ async def test_global_folder_trash_lists_trashed_folders(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_permanent_delete_folder_removes_trashed_folder(client: AsyncClient):
+async def test_permanent_delete_folder_removes_trashed_folder(
+    client: AsyncClient, db_session
+):
     """Permanent delete removes a trashed folder from the application."""
     headers = await get_auth_headers(client, "permanent-folder@test.com", "password123")
+    user = (
+        await db_session.execute(select(User).where(User.email == "permanent-folder@test.com"))
+    ).scalar_one()
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=user.id,
+        role_slug="system_administrator",
+        assigned_by=user.id,
+    )
+    await db_session.commit()
     ws_id = await create_workspace(client, headers)
     resp = await client.post(
         "/api/v1/folders",

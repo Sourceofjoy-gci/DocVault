@@ -6,6 +6,7 @@ import logging
 import mimetypes
 import uuid
 from datetime import datetime
+from pathlib import PurePath
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, UploadFile, File, Form
 from fastapi.responses import StreamingResponse
@@ -52,6 +53,7 @@ BLOCKED_MIME_TYPES = {
     "application/x-sh",
     "text/x-sh",
 }
+BLOCKED_FILE_EXTENSIONS = {".bat", ".cmd", ".com", ".exe", ".msi", ".scr", ".sh"}
 PREVIEW_MIME_TYPES = {
     "image/png",
     "image/jpeg",
@@ -59,6 +61,14 @@ PREVIEW_MIME_TYPES = {
     "image/webp",
     "application/pdf",
 }
+
+
+def is_blocked_file_type(file_name: str, mime_type: str) -> bool:
+    """Reject executable/script types independently of platform MIME mappings."""
+    return (
+        mime_type in BLOCKED_MIME_TYPES
+        or PurePath(file_name).suffix.lower() in BLOCKED_FILE_EXTENSIONS
+    )
 
 
 # ── Request/Response models ──────────────────────────────────────────────────
@@ -524,9 +534,9 @@ async def upload_file(
     file_hash = compute_sha256(contents)
     file_size = len(contents)
     mime_type = file.content_type or "application/octet-stream"
-    if mime_type in BLOCKED_MIME_TYPES:
-        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "File type is blocked")
     original_name = file.filename or "unknown"
+    if is_blocked_file_type(original_name, mime_type):
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "File type is blocked")
 
     if zip_mode not in {"keep", "extract"}:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "zip_mode must be 'keep' or 'extract'")
@@ -540,7 +550,10 @@ async def upload_file(
         if not entries:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "ZIP file does not contain extractable files")
         if any(
-            (mimetypes.guess_type(entry.file_name)[0] or "application/octet-stream") in BLOCKED_MIME_TYPES
+            is_blocked_file_type(
+                entry.file_name,
+                mimetypes.guess_type(entry.file_name)[0] or "application/octet-stream",
+            )
             for entry in entries
         ):
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "ZIP contains a blocked file type")

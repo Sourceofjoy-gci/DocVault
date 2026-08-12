@@ -124,8 +124,11 @@ async def _postgres_search(
         "modified": FileRecord.updated_at,
     }.get(sort, FileRecord.updated_at.desc())
 
+    # Authorization is application-level, so fetch a bounded candidate set before
+    # filtering. A fixed cap preserves station-aware pagination for normal result
+    # sets without allowing the fallback to materialize the entire table.
     result = await db.execute(
-        select(FileRecord).where(and_(*filters)).order_by(order_col)
+        select(FileRecord).where(and_(*filters)).order_by(order_col).limit(1000)
     )
     records = await filter_accessible_files(db, user, result.scalars().all())
     total = len(records)
