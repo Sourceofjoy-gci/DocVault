@@ -278,6 +278,22 @@ async def test_batched_viewer_filter_preserves_deleted_resource_policy(db_sessio
         db_session, ordinary_user, candidates
     ) == expected
 
+    workspace_owner = await _user(db_session, "deleted-filter-workspace-owner@test.com")
+    resources["workspace"].owner_id = workspace_owner.id
+    await db_session.flush()
+    assert not await permissions.can_perform_action(
+        db_session,
+        workspace_owner,
+        "file",
+        resources["mbabane_file"].id,
+        "view",
+    )
+    assert await permissions.filter_accessible_files(
+        db_session,
+        workspace_owner,
+        [resources["mbabane_file"]],
+    ) == []
+
 
 @pytest.mark.asyncio
 async def test_folder_trash_uses_role_and_station_restore_scope(client: AsyncClient, db_session):

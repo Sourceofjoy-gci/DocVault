@@ -455,7 +455,11 @@ async def filter_accessible_files(
         ordinary_access = (
             file_record.uploaded_by == user.id
             or (folder_allows_inheritance and folder.created_by_id == user.id)
-            or (workspace_allows_inheritance and workspace.owner_id == user.id)
+            or (
+                folder_allows_inheritance
+                and workspace_allows_inheritance
+                and workspace.owner_id == user.id
+            )
             or (
                 folder_allows_inheritance
                 and workspace_allows_inheritance
