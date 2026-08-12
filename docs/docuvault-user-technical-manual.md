@@ -1,6 +1,6 @@
 # DocuVault User and Technical Manual
 
-Generated: 2026-06-12
+Generated: 2026-08-12
 
 ## 1. Purpose of This Manual
 
@@ -90,7 +90,7 @@ After signing in, the left sidebar contains the main application areas:
 | My Files | Main file and folder workspace |
 | Shared with Me | Files shared directly or through group permissions |
 | Starred | Files marked for quick access |
-| Trash | Soft-deleted files and folders that can be restored or permanently deleted |
+| Trash | Soft-deleted files and folders that can be restored; permanent deletion is restricted to System Administrators |
 | Developer | API token management |
 | Webhooks | Outbound webhook configuration and delivery history |
 
@@ -156,11 +156,13 @@ Resource permissions grant users or groups access to workspaces, folders, or fil
 6. `manager`
 7. `owner`
 
-Administrators are treated as owners for resources that exist.
+Ordinary effective permission is the strongest applicable ownership, workspace membership, group, explicit-grant, or inherited permission. Administrators are not converted into ordinary resource owners. Approved business roles instead use named document actions, so automatic document management does not accidentally grant ownership transfer, new-file upload, or estate-workflow authority.
+
+System Administrator, Master, and Deputy Master can manage existing uploaded documents globally. Assistant Masters receive the approved actions within assigned Region / Office estate roots and descendants. Explicit shares continue to work outside station scope.
 
 ### 6.8 Soft Delete and Trash
 
-Deleting a file or folder moves it to Trash by setting deletion fields. Items in Trash can be restored or permanently deleted. Permanent deletion removes the record path from normal recovery workflows.
+Deleting a file or folder moves it to Trash by setting deletion fields. Authorized users can restore returned Trash items. Only a System Administrator can permanently delete them; resource ownership and explicit owner grants do not bypass this boundary. Permanent deletion removes the record path from normal recovery workflows, remains blocked by active legal holds, and is recorded in the audit trail.
 
 ### 6.9 Governance
 
@@ -280,13 +282,13 @@ Restore:
 2. Find the deleted file or folder.
 3. Select Restore.
 
-Permanent delete:
+Permanent delete (System Administrator only):
 
 1. Open Trash.
 2. Find the deleted item.
 3. Select Permanent delete.
 
-Permanent deletion should be treated as an irreversible administrative action unless database or object storage backups are restored.
+Master, Deputy Master, Assistant Master, and ordinary owners do not see the **Empty Trash** control and receive a denial if they call a permanent-delete endpoint directly. Permanent deletion should be treated as an irreversible administrative action unless database or object storage backups are restored.
 
 ### 7.10 Bulk Actions
 
@@ -465,7 +467,22 @@ The Admin Console summarizes users:
 
 Use this screen as a quick health indicator for account population.
 
-### 8.2 Groups
+### 8.2 Users, Roles, and Station Assignments
+
+Open **Admin > Users** to select an account, edit supported profile fields, manage effective business roles, reset passwords, and administer Region / Office assignments when authorized.
+
+To replace station assignments:
+
+1. Select an active user other than your own account.
+2. Under **Station Assignments**, select the complete required set. Multiple stations are supported.
+3. Select **Save Station Assignments**.
+4. Confirm the success message and the refreshed selections.
+
+The authoritative catalog is Mbabane, Manzini, Nhlangano, Siteki, Lobamba, Siphofaneni, Simunye, Hlathikhulu, and Pigg's Peak. Assignments are stored even if Assistant Master is not currently assigned, but they become effective for automatic station document access only while Assistant Master is an effective role. Removing an assignment revokes that automatic access on the next request.
+
+Blank or unrecognized `file_identification.region_office` metadata grants no automatic Assistant Master access. The estate creator and users with ordinary individual or group access retain access so the metadata can be corrected. Explicitly shared files outside a user's stations remain available through **Shared with Me**.
+
+### 8.3 Groups
 
 Groups simplify permission management.
 
@@ -494,7 +511,7 @@ Delete a group:
 
 Group permissions can be granted to files, folders, or workspaces through the Share dialog and permissions APIs.
 
-### 8.3 Metadata Administration
+### 8.4 Metadata Administration
 
 Metadata fields define structured values that can be assigned to files.
 
@@ -510,7 +527,7 @@ Create a metadata field:
 
 Required metadata fields appear during upload for files entering that workspace.
 
-### 8.4 Governance
+### 8.5 Governance
 
 Retention categories:
 
@@ -526,7 +543,7 @@ Legal holds:
 - Holds store file, reason, placing user, placed time, and release time.
 - A released hold no longer blocks disposition.
 
-### 8.5 Disposition
+### 8.6 Disposition
 
 Disposition is the review and completion process for retention-based disposal.
 
@@ -539,7 +556,7 @@ Disposition is the review and completion process for retention-based disposal.
 
 Disposition records reference the file and retention category. They preserve who requested, approved, rejected, or completed the action.
 
-### 8.6 Data Protection
+### 8.7 Data Protection
 
 Administrators can manage file-level data protection from Admin > Data Protection or from a file preview.
 
@@ -551,7 +568,7 @@ Policy options:
 
 Use data protection when a file should remain visible but certain actions must be blocked.
 
-### 8.7 Security and Quarantine
+### 8.8 Security and Quarantine
 
 Admin > Security manages quarantined file versions.
 
@@ -564,7 +581,7 @@ Available actions:
 
 Quarantine is version-based. A file can have a version marked unsafe without changing the full file record.
 
-### 8.8 Audit
+### 8.9 Audit
 
 Admin > Audit allows administrators to search audit entries by:
 
@@ -579,7 +596,7 @@ Audit results can be exported as CSV.
 
 Use audit for compliance review, incident investigation, and operational reporting.
 
-### 8.9 Storage
+### 8.10 Storage
 
 Admin > Storage shows storage usage and quotas.
 
@@ -598,7 +615,7 @@ Quota scopes:
 
 Quotas are stored in bytes. The frontend converts entered values into bytes where applicable.
 
-### 8.10 Indexing
+### 8.11 Indexing
 
 Admin > Indexing lists indexing jobs. OCR jobs can be created for files through the API.
 
@@ -614,7 +631,7 @@ Indexing jobs track:
 
 OpenSearch is included in the stack for indexing and retrieval.
 
-### 8.11 Reports
+### 8.12 Reports
 
 Admin > Reports exposes operational report endpoints:
 
@@ -628,7 +645,7 @@ Admin > Reports exposes operational report endpoints:
 
 Reports can be exported as CSV.
 
-### 8.12 Import and Export
+### 8.13 Import and Export
 
 Import jobs:
 
@@ -648,7 +665,7 @@ Export jobs:
 
 Import and export jobs store parameters, result data, artifact data, status, and completion time.
 
-### 8.13 Sync Devices
+### 8.14 Sync Devices
 
 Admin > Devices displays sync devices and recent changes.
 
@@ -662,7 +679,7 @@ Device registration includes:
 
 Devices can be updated or revoked. Sync clients can request changes since a revision.
 
-### 8.14 Backups and Restores
+### 8.15 Backups and Restores
 
 Admin > Backups manages backup jobs and restore jobs.
 
@@ -682,7 +699,7 @@ Restore:
 
 Backup jobs store operation type, status, parameters, manifest, result, requester, and completion time.
 
-### 8.15 System Health
+### 8.16 System Health
 
 Admin > System Health calls the system health API and displays checks.
 
@@ -925,9 +942,8 @@ This split matters because a file is not just one record. It is a set of related
 
 ### 11.4 Permission Inheritance
 
-Effective permission is calculated from multiple sources:
+Ordinary effective permission is calculated from multiple sources:
 
-- Admin role: administrators act as owner for existing resources.
 - Workspace ownership.
 - Workspace memberships for users or groups.
 - Explicit resource permissions on a workspace.
@@ -938,6 +954,8 @@ Effective permission is calculated from multiple sources:
 - Permissions inherited from the containing folder.
 
 The backend keeps the highest permission level found.
+
+Named document actions are evaluated separately. Global roles can manage existing uploads, Assistant Masters can manage station-matched estate uploads, and traversal-only access exposes only the ancestors needed for navigation. This overlay does not become an ordinary permission and therefore does not authorize new upload, ownership transfer, or estate-workflow changes.
 
 Example:
 
@@ -1044,6 +1062,18 @@ Base path: `/api/v1/users`
 | GET | `/search` | Search users |
 | GET | `/admin-summary` | Admin user counts |
 | DELETE | `/{user_id}` | Delete or deactivate user |
+
+### 13.2.1 Business RBAC and Stations
+
+Base path: `/api/v1/rbac`
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/stations` | List the authoritative Region / Office station catalog |
+| PUT | `/users/{user_id}/stations` | Transactionally replace an active user's complete station assignment set; requires `roles.assign` |
+| GET | `/roles` | List business roles |
+| POST | `/users/{user_id}/roles` | Assign a business role |
+| DELETE | `/users/{user_id}/roles/{role_slug}` | Remove a business role |
 
 ### 13.3 Workspaces
 
@@ -1385,7 +1415,9 @@ Authorization combines:
 - Explicit resource permissions.
 - Folder ancestor permissions.
 - File ownership.
-- Admin override for existing resources.
+- Named global-role and Assistant Master station actions for existing uploaded documents.
+
+The named-action overlay is deliberately narrower than ordinary owner access. Only System Administrator can permanently delete. Automatic role/station access cannot transfer ownership, upload a new file, restore a historical version, mutate barcode/tag/metadata fields, change estate workflow state, or bypass legal holds, quarantine, lifecycle, retention, or data-protection policy.
 
 ### 17.3 Data Protection and Quarantine
 
