@@ -22,6 +22,7 @@ export default function Search() {
   const query = params.get('q') || '';
   const [results, setResults] = useState<FileRecord[]>([]);
   const [total, setTotal] = useState(0);
+  const [totalIsExact, setTotalIsExact] = useState(true);
   const [loading, setLoading] = useState(false);
   const [filters, setFilters] = useState<FacetFilters>(defaultFilters);
   const [advancedFilters, setAdvancedFilters] = useState<ApiSearchParams>({});
@@ -43,6 +44,7 @@ export default function Search() {
       .then((res) => {
         setResults(res.data.items || []);
         setTotal(res.data.total || 0);
+        setTotalIsExact(res.data.total_is_exact !== false);
       })
       .catch(() => setResults([]))
       .finally(() => setLoading(false));
@@ -71,7 +73,7 @@ export default function Search() {
         <div style={{ marginBottom: 16 }}>
           <h2 style={{ marginBottom: 8 }}>
             {total > 0
-              ? <>{total} result{total !== 1 ? 's' : ''} for &ldquo;{query}&rdquo;</>
+              ? <>{totalIsExact ? '' : 'At least '}{total} result{total !== 1 ? 's' : ''} for &ldquo;{query}&rdquo;</>
               : <>Search results for &ldquo;{query}&rdquo;</>
             }
           </h2>

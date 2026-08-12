@@ -384,5 +384,67 @@ async def test_opensearch_fetches_authorized_page_and_accurate_total(
 
     assert response.status_code == 200, response.text
     assert response.json()["total"] == 2
+    assert response.json()["total_is_exact"] is True
     assert [item["id"] for item in response.json()["items"]] == [str(accessible[1].id)]
     assert all(body["track_total_hits"] is True for body in search_client.bodies)
+
+
+@pytest.mark.asyncio
+async def test_opensearch_authorization_scan_is_bounded_and_marks_lower_bound(
+    client: AsyncClient,
+    monkeypatch,
+):
+    headers = await get_auth_headers(client, "bounded-opensearch@test.com")
+
+    class SearchClient:
+        def __init__(self):
+            self.bodies: list[dict] = []
+
+        async def search(self, *, index: str, body: dict):
+            self.bodies.append(body)
+            start = body["from"]
+            hits = []
+            if start < 2000:
+                hits = [
+                    {
+                        "_source": {
+                            "file_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"bounded-{index}")),
+                            "name": f"bounded-{index}.txt",
+                            "mime_type": "text/plain",
+                            "size_bytes": 1,
+                            "folder_id": str(uuid.uuid4()),
+                            "workspace_id": str(uuid.uuid4()),
+                            "created_at": datetime(2026, 1, 1).isoformat(),
+                            "updated_at": datetime(2026, 1, 1).isoformat(),
+                        },
+                        "_score": 1.0,
+                    }
+                    for index in range(start, start + body["size"])
+                ]
+            return {
+                "hits": {
+                    "total": {"value": 2000, "relation": "gte"},
+                    "hits": hits,
+                }
+            }
+
+        async def close(self):
+            return None
+
+    async def skip_index_setup(_client):
+        return None
+
+    search_client = SearchClient()
+    monkeypatch.setattr("app.api.v1.search.settings.OPENSEARCH_SEARCH_ENABLED", True)
+    monkeypatch.setattr("app.core.opensearch.ensure_index", skip_index_setup)
+    monkeypatch.setattr("app.core.opensearch.get_opensearch_client", lambda: search_client)
+
+    response = await client.get(
+        "/api/v1/search",
+        params={"q": "bounded", "size": 20},
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(search_client.bodies) <= 10
+    assert response.json()["total_is_exact"] is False

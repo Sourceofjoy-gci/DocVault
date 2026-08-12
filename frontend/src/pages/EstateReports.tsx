@@ -255,6 +255,9 @@ export default function EstateReports() {
   const [summaryLoading, setSummaryLoading] = useState(false);
   const loadedReports = useRef(new Set<ReportKey>());
   const reportRequests = useRef(new Map<ReportKey, Promise<boolean>>());
+  const reportRequestKeys = useRef(new Map<ReportKey, string>());
+  const queuedFileStatusRefresh = useRef(false);
+  const [fileStatusRefreshVersion, setFileStatusRefreshVersion] = useState(0);
   const dashboardLoaded = useRef(false);
   const dashboardRequest = useRef<Promise<boolean> | null>(null);
   const pendingLoads = useRef(0);
@@ -309,10 +312,21 @@ export default function EstateReports() {
   const loadReport = useCallback((report: ReportKey, force = false) => {
     if (report === 'exportCentre') return Promise.resolve(true);
     if (!force && loadedReports.current.has(report)) return Promise.resolve(true);
+    const requestKey = report === 'fileStatus' ? JSON.stringify(fileStatusParams) : report;
     const activeRequest = reportRequests.current.get(report);
-    if (activeRequest) return activeRequest;
+    if (activeRequest) {
+      if (
+        force
+        && report === 'fileStatus'
+        && reportRequestKeys.current.get(report) !== requestKey
+      ) {
+        queuedFileStatusRefresh.current = true;
+      }
+      return activeRequest;
+    }
 
     startLoading();
+    reportRequestKeys.current.set(report, requestKey);
     const request = (async () => {
       try {
         switch (report) {
@@ -369,7 +383,12 @@ export default function EstateReports() {
         return false;
       } finally {
         reportRequests.current.delete(report);
+        reportRequestKeys.current.delete(report);
         finishLoading();
+        if (report === 'fileStatus' && queuedFileStatusRefresh.current) {
+          queuedFileStatusRefresh.current = false;
+          setFileStatusRefreshVersion((version) => version + 1);
+        }
       }
     })();
     reportRequests.current.set(report, request);
@@ -390,7 +409,7 @@ export default function EstateReports() {
 
   useEffect(() => {
     void loadReport('fileStatus', true);
-  }, [fileStatusParams, loadReport]);
+  }, [fileStatusParams, fileStatusRefreshVersion, loadReport]);
 
   const openSummary = async (estateFileId: string) => {
     setSummaryLoading(true);

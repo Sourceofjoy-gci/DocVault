@@ -13,7 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import get_db, get_current_active_user
 import app.models as models
 from app.models import User, Workspace, Folder, FileRecord
-from app.services.permissions import can_access, can_perform_action, require_action, require_permission
+from app.services.permissions import can_perform_action, require_action, require_permission
 
 try:
     from app.tasks.audit import log_audit
@@ -436,7 +436,14 @@ async def list_trashed_folders(
     )
     folders = []
     for folder in result.scalars().all():
-        if await can_access(db, user, "folder", folder.id, "viewer", include_deleted=True):
+        if await can_perform_action(
+            db,
+            user,
+            "folder",
+            folder.id,
+            "restore",
+            include_deleted=True,
+        ):
             folders.append(folder)
     return [
         FolderResponse(

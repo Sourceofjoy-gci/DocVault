@@ -189,6 +189,72 @@ async def test_assistant_station_scope_is_normalized_multi_station_and_never_lea
 
 
 @pytest.mark.asyncio
+async def test_nearest_estate_root_controls_nested_station_scope(db_session):
+    resources = await _document_fixture(db_session)
+    assistant = await _user(db_session, "nested-estate-assistant@test.com")
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+
+    resources["siteki_root"].parent_id = resources["mbabane_root"].id
+    await db_session.flush()
+
+    assert await permissions.automatic_scope(
+        db_session, assistant, "folder", resources["siteki_root"].id
+    ) is None
+    assert not await permissions.can_perform_action(
+        db_session, assistant, "file", resources["siteki_file"].id, "view"
+    )
+
+
+@pytest.mark.asyncio
+async def test_folder_trash_uses_role_and_station_restore_scope(client: AsyncClient, db_session):
+    resources = await _document_fixture(db_session)
+    master_headers, master_id = await _register_and_login(client, "folder-trash-master@test.com")
+    assistant_headers, assistant_id = await _register_and_login(
+        client, "folder-trash-assistant@test.com"
+    )
+    master = (
+        await db_session.execute(select(models.User).where(models.User.id == master_id))
+    ).scalar_one()
+    assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == assistant_id))
+    ).scalar_one()
+    await _assign_role(db_session, master, "master")
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+
+    mbabane_trash = models.Folder(
+        name="Mbabane trash",
+        parent_id=resources["mbabane_root"].id,
+        workspace_id=resources["workspace"].id,
+        created_by_id=resources["owner"].id,
+        is_deleted=True,
+        deleted_at=datetime.utcnow(),
+    )
+    siteki_trash = models.Folder(
+        name="Siteki trash",
+        parent_id=resources["siteki_root"].id,
+        workspace_id=resources["workspace"].id,
+        created_by_id=resources["owner"].id,
+        is_deleted=True,
+        deleted_at=datetime.utcnow(),
+    )
+    db_session.add_all([mbabane_trash, siteki_trash])
+    await db_session.commit()
+
+    master_response = await client.get("/api/v1/folders/trash", headers=master_headers)
+    assistant_response = await client.get("/api/v1/folders/trash", headers=assistant_headers)
+
+    assert master_response.status_code == 200
+    assert {item["id"] for item in master_response.json()} >= {
+        str(mbabane_trash.id),
+        str(siteki_trash.id),
+    }
+    assert assistant_response.status_code == 200
+    assert {item["id"] for item in assistant_response.json()} == {str(mbabane_trash.id)}
+
+
+@pytest.mark.asyncio
 async def test_file_in_estate_container_does_not_inherit_folder_traversal_scope(db_session):
     resources = await _document_fixture(db_session)
     assistant = await _user(db_session, "container-file-assistant@test.com")

@@ -121,8 +121,12 @@ async def _station_scope_for_folder(
         estate_file = (
             await db.execute(select(models.EstateFile).where(models.EstateFile.folder_id == ancestor.id))
         ).scalar_one_or_none()
-        if estate_file is not None and stations.estate_station_id(estate_file) in assigned_stations:
-            return "station"
+        if estate_file is not None:
+            return (
+                "station"
+                if stations.estate_station_id(estate_file) in assigned_stations
+                else None
+            )
 
     if not allow_traversal:
         return None

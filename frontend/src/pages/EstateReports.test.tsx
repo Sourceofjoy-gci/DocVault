@@ -25,6 +25,14 @@ vi.mock('../context/AuthContext', () => ({
 
 const emptyReport = { data: { items: [], total: 0 } };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
+}
+
 function renderReports() {
   return render(
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -87,5 +95,24 @@ describe('EstateReports request loading', () => {
       expect(reportApiMocks.estateExceptions).toHaveBeenCalledTimes(2);
     });
     expect(reportApiMocks.estateFileStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the latest File Register filters after an older request settles', async () => {
+    const firstRequest = deferred<typeof emptyReport>();
+    reportApiMocks.estateFileStatus
+      .mockReturnValueOnce(firstRequest.promise)
+      .mockResolvedValue(emptyReport);
+    renderReports();
+    await waitFor(() => expect(reportApiMocks.estateFileStatus).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(screen.getByPlaceholderText("File no., Master's no., estate name"), {
+      target: { value: 'latest filters' },
+    });
+    firstRequest.resolve(emptyReport);
+
+    await waitFor(() => expect(reportApiMocks.estateFileStatus).toHaveBeenCalledTimes(2));
+    expect(reportApiMocks.estateFileStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: 'latest filters' }),
+    );
   });
 });
