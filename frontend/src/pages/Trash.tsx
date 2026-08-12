@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import { filesApi, foldersApi } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import type { FileRecord, Folder } from '../types';
 
 type TrashFile = FileRecord & { type: 'file' };
@@ -16,9 +17,13 @@ const normalizeArray = <T,>(value: unknown): T[] => {
 };
 
 export default function Trash() {
+  const { user } = useAuth();
   const [items, setItems] = useState<TrashItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [actioning, setActioning] = useState(false);
+  const effectiveRoleSlugs = new Set(user?.role_slugs || []);
+  const canPermanentlyDelete = user?.role === 'admin'
+    || effectiveRoleSlugs.has('system_administrator');
 
   const loadTrashed = useCallback(async () => {
     setLoading(true);
@@ -148,13 +153,15 @@ export default function Trash() {
             >
               Restore All
             </button>
-            <button
-              onClick={handleEmptyTrash}
-              disabled={actioning}
-              style={{ padding: '6px 14px', border: '1px solid #ef4444', borderRadius: 4, background: 'none', color: '#ef4444', cursor: actioning ? 'default' : 'pointer', fontSize: 12 }}
-            >
-              Empty Trash
-            </button>
+            {canPermanentlyDelete && (
+              <button
+                onClick={handleEmptyTrash}
+                disabled={actioning}
+                style={{ padding: '6px 14px', border: '1px solid #ef4444', borderRadius: 4, background: 'none', color: '#ef4444', cursor: actioning ? 'default' : 'pointer', fontSize: 12 }}
+              >
+                Empty Trash
+              </button>
+            )}
           </div>
         )}
       </div>

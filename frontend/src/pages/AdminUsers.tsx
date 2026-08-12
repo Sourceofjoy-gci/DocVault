@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
 import { rbacApi, usersApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import type { BusinessRole, User } from '../types';
+import type { BusinessRole, Station, User } from '../types';
 
 const DEFAULT_BUSINESS_ROLES: BusinessRole[] = [
   {
@@ -76,6 +76,7 @@ export default function AdminUsers() {
   const { user: currentUser, hasPermission } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<BusinessRole[]>(DEFAULT_BUSINESS_ROLES);
+  const [stations, setStations] = useState<Station[]>([]);
   const [selectedUserId, setSelectedUserId] = useState('');
   const [loading, setLoading] = useState(false);
   const [savingUser, setSavingUser] = useState(false);
@@ -93,6 +94,10 @@ export default function AdminUsers() {
   const [confirmingPermanentDelete, setConfirmingPermanentDelete] = useState(false);
   const [permanentlyDeleting, setPermanentlyDeleting] = useState(false);
   const [roleActionSlug, setRoleActionSlug] = useState('');
+  const [selectedStationIds, setSelectedStationIds] = useState<string[]>([]);
+  const [persistedStationIds, setPersistedStationIds] = useState<string[]>([]);
+  const [savingStations, setSavingStations] = useState(false);
+  const [stationSaveError, setStationSaveError] = useState('');
 
   const selectedUser = useMemo(
     () => users.find((item) => item.id === selectedUserId) || null,
@@ -107,6 +112,11 @@ export default function AdminUsers() {
   const canAssignRoles = hasPermission('roles.assign');
   const roleOptions = useMemo(() => ensureRoles(roles), [roles]);
   const isSelectedCurrentUser = Boolean(currentUser && selectedUser?.id === currentUser.id);
+  const selectedUserStationKey = (selectedUser?.station_ids || []).join('\u0000');
+  const stationEditorDisabled = isSelectedCurrentUser
+    || savingStations
+    || !selectedUser?.is_active
+    || stations.length === 0;
   const selectedRoleSlugs = useMemo(() => new Set(selectedUser?.role_slugs || []), [selectedUser]);
 
   useEffect(() => {
@@ -116,16 +126,21 @@ export default function AdminUsers() {
     setConfirmResetPassword('');
     setConfirmingDelete(false);
     setConfirmingPermanentDelete(false);
-  }, [selectedUser?.id, selectedUser?.email, selectedUser?.display_name]);
+    const stationIds = selectedUser?.station_ids || [];
+    setSelectedStationIds(stationIds);
+    setPersistedStationIds(stationIds);
+    setStationSaveError('');
+  }, [selectedUser?.id, selectedUser?.email, selectedUser?.display_name, selectedUserStationKey]);
 
   const load = async () => {
     if (!canViewUsers) return;
     setLoading(true);
     setLoadNotice('');
 
-    const [usersResult, rolesResult] = await Promise.allSettled([
+    const [usersResult, rolesResult, stationsResult] = await Promise.allSettled([
       usersApi.list(),
       rbacApi.roles(),
+      rbacApi.stations(),
     ]);
 
     if (rolesResult.status === 'fulfilled') {
@@ -149,6 +164,13 @@ export default function AdminUsers() {
     } else {
       setLoadNotice((current) => current || 'Users could not be loaded.');
       toast.error('Users could not be loaded');
+    }
+
+    if (stationsResult.status === 'fulfilled') {
+      setStations(stationsResult.value.data || []);
+    } else {
+      setStations([]);
+      setLoadNotice((current) => current || 'Station catalog could not be loaded.');
     }
 
     setLoading(false);
@@ -203,6 +225,38 @@ export default function AdminUsers() {
       toast.error('Role could not be removed');
     } finally {
       setRoleActionSlug('');
+    }
+  };
+
+  const toggleStation = (stationId: string) => {
+    setSelectedStationIds((current) =>
+      current.includes(stationId)
+        ? current.filter((id) => id !== stationId)
+        : [...current, stationId],
+    );
+    setStationSaveError('');
+  };
+
+  const saveStationAssignments = async () => {
+    if (!selectedUser || isSelectedCurrentUser) return;
+    setSavingStations(true);
+    setStationSaveError('');
+    try {
+      const catalogOrder = new Map(stations.map((station, index) => [station.id, index]));
+      const stationIds = [...selectedStationIds].sort(
+        (left, right) => (catalogOrder.get(left) ?? 0) - (catalogOrder.get(right) ?? 0),
+      );
+      const response = await rbacApi.replaceUserStations(selectedUser.id, stationIds);
+      const savedStationIds = response.data?.station_ids || stationIds;
+      setSelectedStationIds(savedStationIds);
+      setPersistedStationIds(savedStationIds);
+      toast.success('Station assignments saved');
+      await load();
+    } catch {
+      setStationSaveError('Station assignments could not be saved');
+      setSelectedStationIds(persistedStationIds);
+    } finally {
+      setSavingStations(false);
     }
   };
 
@@ -318,6 +372,7 @@ export default function AdminUsers() {
               key={item.id}
               type="button"
               data-testid={`user-row-${item.id}`}
+              disabled={savingStations}
               onClick={() => setSelectedUserId(item.id)}
               style={{
                 textAlign: 'left',
@@ -325,7 +380,8 @@ export default function AdminUsers() {
                 border: '1px solid #e5e7eb',
                 borderRadius: 6,
                 background: selectedUserId === item.id ? '#eff6ff' : '#fff',
-                cursor: 'pointer',
+                cursor: savingStations ? 'not-allowed' : 'pointer',
+                opacity: savingStations && selectedUserId !== item.id ? 0.65 : 1,
               }}
             >
               <strong style={{ display: 'block', fontSize: 13 }}>{item.display_name}</strong>
@@ -532,6 +588,62 @@ export default function AdminUsers() {
                 );
               })}
             </div>
+
+            {canAssignRoles && (
+              <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: 16, marginTop: 16 }}>
+                <fieldset
+                  disabled={stationEditorDisabled}
+                  style={{ margin: 0, padding: 0, border: 0 }}
+                >
+                  <legend style={{ margin: '0 0 6px', padding: 0, fontSize: 15, fontWeight: 600 }}>
+                    Station Assignments
+                  </legend>
+                  <p style={{ margin: '0 0 10px', color: '#64748b', fontSize: 12 }}>
+                    Assign one or more Region / Office stations. These assignments become effective when the user has the Assistant Master role.
+                  </p>
+                  {isSelectedCurrentUser && (
+                    <p style={{ margin: '0 0 10px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 6, padding: '8px 10px', fontSize: 12 }}>
+                      Station changes for your own account are disabled.
+                    </p>
+                  )}
+                  {!selectedUser.is_active && (
+                    <p style={{ margin: '0 0 10px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 6, padding: '8px 10px', fontSize: 12 }}>
+                      Station assignments can be changed only for active users.
+                    </p>
+                  )}
+                  {stations.length === 0 && (
+                    <p style={{ margin: '0 0 10px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 6, padding: '8px 10px', fontSize: 12 }}>
+                      Station assignments are unavailable until the station catalog loads.
+                    </p>
+                  )}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 }}>
+                    {stations.map((station) => (
+                      <label key={station.id} style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1px solid #e5e7eb', borderRadius: 6, padding: '8px 10px', fontSize: 13 }}>
+                        <input
+                          type="checkbox"
+                          checked={selectedStationIds.includes(station.id)}
+                          onChange={() => toggleStation(station.id)}
+                        />
+                        {station.label}
+                      </label>
+                    ))}
+                  </div>
+                  {stationSaveError && (
+                    <p role="alert" style={{ margin: '10px 0 0', color: '#b91c1c', fontSize: 12 }}>
+                      {stationSaveError}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void saveStationAssignments()}
+                    disabled={stationEditorDisabled}
+                    style={{ marginTop: 12, padding: '9px 12px', border: 'none', borderRadius: 6, background: '#2563eb', color: '#fff', cursor: stationEditorDisabled ? 'not-allowed' : 'pointer', opacity: stationEditorDisabled ? 0.65 : 1 }}
+                  >
+                    {savingStations ? 'Saving...' : 'Save Station Assignments'}
+                  </button>
+                </fieldset>
+              </div>
+            )}
 
             <h3 style={{ margin: '16px 0 10px', fontSize: 15 }}>Effective Permissions</h3>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 6 }}>
