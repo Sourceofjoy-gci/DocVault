@@ -102,6 +102,10 @@ export default function Search() {
 
         {loading ? (
           <p style={{ color: '#94a3b8' }}>Searching...</p>
+        ) : !totalIsExact && results.length === 0 ? (
+          <p style={{ color: '#94a3b8' }}>
+            No accessible results were found in the first 1,000 matches. Refine your search to continue.
+          </p>
         ) : results.length === 0 ? (
           <p style={{ color: '#94a3b8' }}>
             {query ? `No results found for "${query}".` : 'Enter a search term above.'}

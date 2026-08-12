@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 from fastapi import HTTPException
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 import app.models as models
 from app.services import permissions, rbac, stations
@@ -204,6 +204,34 @@ async def test_nearest_estate_root_controls_nested_station_scope(db_session):
     assert not await permissions.can_perform_action(
         db_session, assistant, "file", resources["siteki_file"].id, "view"
     )
+
+
+@pytest.mark.asyncio
+async def test_viewer_file_filter_batches_authorization_queries(db_session):
+    resources = await _document_fixture(db_session)
+    assistant = await _user(db_session, "batch-filter-assistant@test.com")
+    await _assign_role(db_session, assistant, "assistant_master")
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+    await db_session.commit()
+
+    query_count = 0
+
+    def count_query(*_args):
+        nonlocal query_count
+        query_count += 1
+
+    engine = db_session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", count_query)
+    try:
+        candidates = [resources["mbabane_file"], resources["siteki_file"]] * 100
+        accessible = await permissions.filter_accessible_files(
+            db_session, assistant, candidates
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", count_query)
+
+    assert accessible == [resources["mbabane_file"]] * 100
+    assert query_count < 30
 
 
 @pytest.mark.asyncio
