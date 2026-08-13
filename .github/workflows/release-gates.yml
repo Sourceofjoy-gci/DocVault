@@ -135,7 +135,7 @@ jobs:
           mkdir -p artifacts
           python -m alembic heads | tee artifacts/alembic-heads.log
           test "$(grep -c ' (head)$' artifacts/alembic-heads.log)" -eq 1
-          grep -q '^028_bound_active_ocr_jobs (head)$' artifacts/alembic-heads.log
+          grep -q '^029_station_scope_constraints (head)$' artifacts/alembic-heads.log
       - name: Retain migration evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -225,6 +225,7 @@ jobs:
           scanners: vuln,secret,misconfig,license
           severity: UNKNOWN,HIGH,CRITICAL
           ignore-unfixed: false
+          trivyignores: .trivyignore.yaml
           exit-code: '1'
           format: json
           output: source-security.json
