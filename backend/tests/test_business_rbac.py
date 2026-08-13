@@ -1,6 +1,7 @@
 """Business RBAC tests for estate digitisation."""
 
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models as models
 from app.services import rbac
+from app.services import stations
 
 
 def test_system_administrator_role_includes_only_technical_permissions():
@@ -24,6 +26,125 @@ def test_system_administrator_role_includes_only_technical_permissions():
         "settings.manage",
         "reports.access_control",
     }
+
+
+def test_station_catalog_normalizes_display_variants():
+    assert stations.normalize_station_id(" Pigg’s Peak ") == "piggs_peak"
+    assert stations.normalize_station_id("PIGG'S_PEAK") == "piggs_peak"
+    assert stations.normalize_station_id("Nhlangano") == "nhlangano"
+    assert stations.normalize_station_id("") is None
+    assert stations.normalize_station_id("unknown office") is None
+
+
+@pytest.mark.asyncio
+async def test_replace_station_assignments_is_multi_value_and_idempotent(db_session):
+    user = models.User(
+        email="station-target@test.com",
+        password_hash="not-used",
+        display_name="Station Target",
+        role="viewer",
+    )
+    db_session.add(user)
+    await db_session.flush()
+    previous, current = await stations.replace_station_assignments(
+        db_session, user.id, ["mbabane", "piggs_peak", "mbabane"]
+    )
+    assert previous == set()
+    assert current == {"mbabane", "piggs_peak"}
+    assert await stations.assigned_station_ids(db_session, user.id) == current
+    previous, current = await stations.replace_station_assignments(
+        db_session, user.id, ["piggs_peak"]
+    )
+    assert previous == {"mbabane", "piggs_peak"}
+    assert current == {"piggs_peak"}
+
+
+@pytest.mark.asyncio
+async def test_station_catalog_requires_authentication_and_returns_labels(client: AsyncClient):
+    unauthenticated = await client.get("/api/v1/rbac/stations")
+    headers, _user_id = await register_and_login(client, "station-catalog@test.com")
+    authenticated = await client.get("/api/v1/rbac/stations", headers=headers)
+
+    assert unauthenticated.status_code == 401
+    assert authenticated.status_code == 200, authenticated.text
+    assert authenticated.json() == [
+        {"id": station.slug, "label": station.label}
+        for station in stations.STATIONS
+    ]
+
+
+@pytest.mark.asyncio
+async def test_station_assignments_require_roles_assign_permission(client: AsyncClient):
+    requester_headers, _requester_id = await register_and_login(client, "station-requester@test.com")
+    _target_headers, target_id = await register_and_login(client, "station-request-target@test.com")
+
+    response = await client.put(
+        f"/api/v1/rbac/users/{target_id}/stations",
+        json={"station_ids": ["mbabane"]},
+        headers=requester_headers,
+    )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_system_admin_replaces_multiple_user_stations(client, db_session):
+    admin_headers, _ = await register_and_login(client, "station-admin@test.com")
+    await set_legacy_role(db_session, "station-admin@test.com", "admin")
+    _target_headers, target_id = await register_and_login(client, "assistant-stations@test.com")
+    await stations.replace_station_assignments(db_session, uuid.UUID(target_id), ["siteki"])
+    await db_session.commit()
+
+    response = await client.put(
+        f"/api/v1/rbac/users/{target_id}/stations",
+        json={"station_ids": ["mbabane", "piggs_peak"]},
+        headers=admin_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "user_id": target_id,
+        "station_ids": ["mbabane", "piggs_peak"],
+        "stations": [
+            {"id": "mbabane", "label": "Mbabane"},
+            {"id": "piggs_peak", "label": "Pigg's Peak"},
+        ],
+    }
+    users = await client.get("/api/v1/users", headers=admin_headers)
+    assert users.status_code == 200, users.text
+    target = next(item for item in users.json()["users"] if item["id"] == target_id)
+    assert target["station_ids"] == ["mbabane", "piggs_peak"]
+    assert target["stations"] == response.json()["stations"]
+    audit_result = await db_session.execute(
+        select(models.AuditEntry).where(
+            models.AuditEntry.action == "station.assignments_replaced",
+            models.AuditEntry.resource_id == uuid.UUID(target_id),
+        )
+    )
+    audit_entry = audit_result.scalar_one()
+    assert audit_entry.metadata_["previous_stations"] == ["siteki"]
+    assert audit_entry.metadata_["current_stations"] == ["mbabane", "piggs_peak"]
+
+
+@pytest.mark.asyncio
+async def test_station_assignments_reject_unknown_station_and_target(client, db_session):
+    admin_headers, _ = await register_and_login(client, "station-validation-admin@test.com")
+    await set_legacy_role(db_session, "station-validation-admin@test.com", "admin")
+    _target_headers, target_id = await register_and_login(client, "station-validation-target@test.com")
+
+    unknown_station = await client.put(
+        f"/api/v1/rbac/users/{target_id}/stations",
+        json={"station_ids": ["unknown-station"]},
+        headers=admin_headers,
+    )
+    unknown_target = await client.put(
+        f"/api/v1/rbac/users/{uuid.uuid4()}/stations",
+        json={"station_ids": ["mbabane"]},
+        headers=admin_headers,
+    )
+
+    assert unknown_station.status_code == 422
+    assert unknown_target.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -325,6 +446,167 @@ async def test_system_administrator_can_assign_roles_but_cannot_edit_estate_cont
 
     assert assign_resp.status_code == 200, assign_resp.text
     assert admin_edit_resp.status_code == 403, admin_edit_resp.text
+
+
+@pytest.mark.asyncio
+async def test_blank_station_estate_visibility_keeps_operational_and_global_view_scope(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    creator_headers, creator_id = await register_and_login(client, "blank-station-creator@test.com")
+    assigned_headers, assigned_id = await register_and_login(client, "blank-station-assigned@test.com")
+    assistant_headers, assistant_id = await register_and_login(client, "blank-station-assistant@test.com")
+    global_users: list[tuple[str, dict]] = []
+    for role_slug in ("system_administrator", "master", "deputy_master"):
+        headers, user_id = await register_and_login(client, f"blank-station-{role_slug}@test.com")
+        user = (
+            await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(user_id)))
+        ).scalar_one()
+        await rbac.assign_role_to_user(
+            db_session,
+            target_user_id=user.id,
+            role_slug=role_slug,
+            assigned_by=user.id,
+        )
+        global_users.append((role_slug, headers))
+
+    assigned_user = (
+        await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(assigned_id)))
+    ).scalar_one()
+    assistant_user = (
+        await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(assistant_id)))
+    ).scalar_one()
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=assigned_user.id,
+        role_slug="records_clerk",
+        assigned_by=assigned_user.id,
+    )
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=assistant_user.id,
+        role_slug="assistant_master",
+        assigned_by=assistant_user.id,
+    )
+    await stations.replace_station_assignments(db_session, assistant_user.id, ["mbabane"])
+
+    workspace = models.Workspace(
+        name="Blank station estate workspace",
+        type="records",
+        owner_id=uuid.UUID(creator_id),
+    )
+    db_session.add(workspace)
+    await db_session.flush()
+    folder = models.Folder(
+        name="Blank station estate",
+        workspace_id=workspace.id,
+        parent_id=None,
+        created_by_id=uuid.UUID(creator_id),
+    )
+    db_session.add(folder)
+    await db_session.flush()
+    estate_file = models.EstateFile(
+        workspace_id=workspace.id,
+        folder_id=folder.id,
+        estate_file_no="BLANK/1/2026",
+        deceased_first_names="Blank",
+        deceased_surname="Station",
+        deceased_full_name="Blank Station",
+        masters_number=None,
+        folder_name=folder.name,
+        metadata_payload={"file_identification": {"region_office": ""}},
+        scan_folders={},
+        created_by_id=uuid.UUID(creator_id),
+        assigned_to_id=uuid.UUID(assigned_id),
+    )
+    db_session.add(estate_file)
+    await db_session.commit()
+
+    for label, headers in [
+        ("creator", creator_headers),
+        ("assigned", assigned_headers),
+        *global_users,
+    ]:
+        details = await client.get(f"/api/v1/estate-files/{estate_file.id}", headers=headers)
+        listing = await client.get("/api/v1/estate-files", headers=headers)
+        assert details.status_code == 200, (label, details.text)
+        assert str(estate_file.id) in {item["id"] for item in listing.json()}
+
+    assistant_details = await client.get(
+        f"/api/v1/estate-files/{estate_file.id}", headers=assistant_headers
+    )
+    assistant_listing = await client.get("/api/v1/estate-files", headers=assistant_headers)
+    assert assistant_details.status_code == 404
+    assert str(estate_file.id) not in {item["id"] for item in assistant_listing.json()}
+
+
+@pytest.mark.asyncio
+async def test_estate_visibility_filters_station_scope_before_limit(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    _owner_headers, owner_id = await register_and_login(client, "estate-limit-owner@test.com")
+    assistant_headers, assistant_id = await register_and_login(client, "estate-limit-assistant@test.com")
+    assistant = (
+        await db_session.execute(select(models.User).where(models.User.id == uuid.UUID(assistant_id)))
+    ).scalar_one()
+    await rbac.assign_role_to_user(
+        db_session,
+        target_user_id=assistant.id,
+        role_slug="assistant_master",
+        assigned_by=assistant.id,
+    )
+    await stations.replace_station_assignments(db_session, assistant.id, ["mbabane"])
+
+    workspace = models.Workspace(
+        name="Estate visibility limit",
+        type="records",
+        owner_id=uuid.UUID(owner_id),
+    )
+    db_session.add(workspace)
+    await db_session.flush()
+    base_time = datetime(2026, 1, 1)
+
+    async def estate_record(station: str, sequence: int, created_at: datetime):
+        folder = models.Folder(
+            name=f"Estate {station} {sequence}",
+            workspace_id=workspace.id,
+            parent_id=None,
+            created_by_id=uuid.UUID(owner_id),
+        )
+        db_session.add(folder)
+        await db_session.flush()
+        record = models.EstateFile(
+            workspace_id=workspace.id,
+            folder_id=folder.id,
+            estate_file_no=f"LIMIT/{station}/{sequence}",
+            deceased_first_names="Estate",
+            deceased_surname="Pagination",
+            deceased_full_name="Estate Pagination",
+            masters_number=None,
+            folder_name=folder.name,
+            metadata_payload={"file_identification": {"region_office": station}},
+            scan_folders={},
+            created_by_id=uuid.UUID(owner_id),
+            created_at=created_at,
+            updated_at=created_at,
+        )
+        db_session.add(record)
+        return record
+
+    for sequence in range(3):
+        await estate_record("siteki", sequence, base_time + timedelta(days=10 - sequence))
+    mbabane_record = await estate_record("mbabane", 1, base_time + timedelta(days=1))
+    await db_session.commit()
+
+    response = await client.get(
+        "/api/v1/estate-files",
+        params={"limit": 1},
+        headers=assistant_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in response.json()] == [str(mbabane_record.id)]
 
 
 @pytest.mark.asyncio

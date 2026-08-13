@@ -7,6 +7,7 @@ export const ESTATE_OFFICES = [
   { value: 'siphofaneni', label: 'Siphofaneni' },
   { value: 'simunye', label: 'Simunye' },
   { value: 'hlathikhulu', label: 'Hlathikhulu' },
+  { value: 'piggs_peak', label: "Pigg's Peak" },
 ];
 
 export const ESTATE_OFFICE_SELECT_OPTIONS = [

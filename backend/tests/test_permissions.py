@@ -383,7 +383,7 @@ async def test_search_only_returns_accessible_files(client: AsyncClient, mock_mi
 
 
 @pytest.mark.asyncio
-async def test_system_administrator_does_not_inherit_user_document_access(
+async def test_system_administrator_discovers_documents_without_ordinary_resource_permission(
     client: AsyncClient,
     db_session,
     mock_minio,
@@ -442,11 +442,12 @@ async def test_system_administrator_does_not_inherit_user_document_access(
     )
 
     assert workspace_response.status_code == 200
-    assert workspace_id not in {workspace["id"] for workspace in workspace_response.json()}
-    assert contents_response.status_code in {403, 404}
-    assert info_response.status_code in {403, 404}
-    assert download_response.status_code in {403, 404}
-    assert rename_response.status_code in {403, 404}
+    assert workspace_id in {workspace["id"] for workspace in workspace_response.json()}
+    assert contents_response.status_code == 200
+    assert [item["id"] for item in contents_response.json()["items"]] == [file_id]
+    assert info_response.status_code == 200
+    assert download_response.status_code == 200
+    assert rename_response.status_code == 200
     assert group.json()["id"] not in {item["id"] for item in groups_response.json()}
     assert add_self_response.status_code == 403
     assert workspace_update.status_code == 403

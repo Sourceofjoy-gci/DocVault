@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.core import decode_refresh_token, hash_password
+import app.models as models
 from app.models import AuditEntry, RefreshSession, User, Workspace
 from app.services import rbac
 
@@ -361,6 +362,27 @@ async def test_protected_endpoint_with_valid_token(client: AsyncClient):
     assert response.status_code == 200
     data = response.json()
     assert data["email"] == "protecteduser@test.com"
+
+
+@pytest.mark.asyncio
+async def test_user_search_leaves_station_assignments_empty(client: AsyncClient, db_session):
+    headers = await make_system_administrator(client, db_session, "station-search-admin@test.com")
+    await client.post(
+        "/api/v1/auth/register",
+        json={"email": "station-search-target@test.com", "password": "password123", "display_name": "Station Search Target"},
+    )
+    target = (await db_session.execute(
+        select(User).where(User.email == "station-search-target@test.com")
+    )).scalar_one()
+    db_session.add(models.UserAccessScope(user_id=target.id, scope_type="office", office_id="mbabane"))
+    await db_session.commit()
+
+    response = await client.get("/api/v1/users/search", params={"q": "Station Search"}, headers=headers)
+
+    assert response.status_code == 200, response.text
+    target_response = next(item for item in response.json()["users"] if item["id"] == str(target.id))
+    assert target_response["station_ids"] == []
+    assert target_response["stations"] == []
 
 
 @pytest.mark.asyncio

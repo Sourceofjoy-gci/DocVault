@@ -2,14 +2,15 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models as models
 from app.api.deps import get_current_active_user, get_db
-from app.services import rbac
+from app.api.v1.users import StationResponse, station_responses
+from app.services import rbac, stations
 from app.services.sessions import revoke_user_sessions
 
 router = APIRouter(prefix="/rbac", tags=["rbac"])
@@ -35,6 +36,16 @@ class RoleResponse(BaseModel):
 
 class UserRoleAssignmentRequest(BaseModel):
     role_slug: str
+
+
+class UserStationUpdateRequest(BaseModel):
+    station_ids: list[str] = Field(default_factory=list)
+
+
+class UserStationsResponse(BaseModel):
+    user_id: str
+    station_ids: list[str]
+    stations: list[StationResponse]
 
 
 class RolePermissionUpdateRequest(BaseModel):
@@ -148,6 +159,44 @@ async def check_permission(
         permission_key=permission_key,
         allowed=await rbac.has_permission(db, user, permission_key),
     )
+
+
+@router.get("/stations", response_model=list[StationResponse])
+async def list_stations(user=Depends(get_current_active_user)):
+    """List canonical estate stations available for assignment."""
+    return [StationResponse(id=station.slug, label=station.label) for station in stations.STATIONS]
+
+
+@router.put("/users/{user_id}/stations", response_model=UserStationsResponse)
+async def replace_user_stations(
+    user_id: uuid.UUID,
+    data: UserStationUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_active_user),
+):
+    """Replace all canonical estate-station assignments for an active user."""
+    await rbac.require_permission(db, user, "roles.assign")
+    target_result = await db.execute(
+        select(models.User).where(models.User.id == user_id, models.User.is_active == True)  # noqa: E712
+    )
+    if not target_result.scalar_one_or_none():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    previous, current = await stations.replace_station_assignments(db, user_id, data.station_ids)
+    station_items = station_responses(current)
+    station_ids = [station.id for station in station_items]
+    await rbac.audit_event(
+        db,
+        user,
+        "station.assignments_replaced",
+        "user",
+        user_id,
+        {
+            "previous_stations": sorted(previous),
+            "current_stations": sorted(current),
+        },
+    )
+    await db.commit()
+    return UserStationsResponse(user_id=str(user_id), station_ids=station_ids, stations=station_items)
 
 
 @router.post("/users/{user_id}/roles", response_model=CurrentAccessResponse)

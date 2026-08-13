@@ -7,6 +7,13 @@ export interface User {
   roles?: string[];
   role_slugs?: string[];
   permissions?: string[];
+  station_ids?: string[];
+  stations?: Station[];
+}
+
+export interface Station {
+  id: string;
+  label: string;
 }
 
 export interface AdminUserSummary {

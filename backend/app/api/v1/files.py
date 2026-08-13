@@ -6,6 +6,7 @@ import logging
 import mimetypes
 import uuid
 from datetime import datetime
+from pathlib import PurePath
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, UploadFile, File, Form
 from fastapi.responses import StreamingResponse
@@ -18,7 +19,13 @@ from app.config import settings
 import app.models as models
 from app.core.storage import get_minio_client, get_bucket
 from app.models import User, FileRecord, FileVersion, Folder, LegalHold, FileStar, MetadataValue
-from app.services.permissions import PERMISSION_RANK, filter_accessible_files, require_permission
+from app.services.permissions import (
+    PERMISSION_RANK,
+    can_perform_action,
+    filter_accessible_files,
+    require_action,
+    require_permission,
+)
 from app.services.metadata import parse_metadata_payload, validate_metadata_payload
 from app.services.zip_import import read_zip_entries
 from app.services.barcode import generate_qr_svg, normalize_barcode_format, normalize_barcode_value
@@ -46,6 +53,7 @@ BLOCKED_MIME_TYPES = {
     "application/x-sh",
     "text/x-sh",
 }
+BLOCKED_FILE_EXTENSIONS = {".bat", ".cmd", ".com", ".exe", ".msi", ".scr", ".sh"}
 PREVIEW_MIME_TYPES = {
     "image/png",
     "image/jpeg",
@@ -53,6 +61,14 @@ PREVIEW_MIME_TYPES = {
     "image/webp",
     "application/pdf",
 }
+
+
+def is_blocked_file_type(file_name: str, mime_type: str) -> bool:
+    """Reject executable/script types independently of platform MIME mappings."""
+    return (
+        mime_type in BLOCKED_MIME_TYPES
+        or PurePath(file_name).suffix.lower() in BLOCKED_FILE_EXTENSIONS
+    )
 
 
 # ── Request/Response models ──────────────────────────────────────────────────
@@ -518,9 +534,9 @@ async def upload_file(
     file_hash = compute_sha256(contents)
     file_size = len(contents)
     mime_type = file.content_type or "application/octet-stream"
-    if mime_type in BLOCKED_MIME_TYPES:
-        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "File type is blocked")
     original_name = file.filename or "unknown"
+    if is_blocked_file_type(original_name, mime_type):
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "File type is blocked")
 
     if zip_mode not in {"keep", "extract"}:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "zip_mode must be 'keep' or 'extract'")
@@ -534,7 +550,10 @@ async def upload_file(
         if not entries:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "ZIP file does not contain extractable files")
         if any(
-            (mimetypes.guess_type(entry.file_name)[0] or "application/octet-stream") in BLOCKED_MIME_TYPES
+            is_blocked_file_type(
+                entry.file_name,
+                mimetypes.guess_type(entry.file_name)[0] or "application/octet-stream",
+            )
             for entry in entries
         ):
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "ZIP contains a blocked file type")
@@ -767,7 +786,7 @@ async def star_file(
 ):
     """Star a file for the current user."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "viewer")
+    await require_action(db, user, "file", file_record.id, "view")
 
     existing_result = await db.execute(
         select(FileStar).where(
@@ -794,7 +813,7 @@ async def unstar_file(
 ):
     """Remove the current user's star from a file."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "viewer")
+    await require_action(db, user, "file", file_record.id, "view")
 
     result = await db.execute(
         select(FileStar).where(
@@ -818,14 +837,22 @@ async def list_trash(
 ):
     """List all trashed files for the current user across all workspaces."""
     result = await db.execute(
-        select(FileRecord).where(
-            and_(
-                FileRecord.uploaded_by == user.id,
-                FileRecord.is_deleted == True,  # noqa: E712
-            )
-        ).order_by(FileRecord.deleted_at.desc())
+        select(FileRecord)
+        .where(FileRecord.is_deleted == True)  # noqa: E712
+        .order_by(FileRecord.deleted_at.desc())
     )
-    records = result.scalars().all()
+    records = [
+        record
+        for record in result.scalars().all()
+        if await can_perform_action(
+            db,
+            user,
+            "file",
+            record.id,
+            "restore",
+            include_deleted=True,
+        )
+    ]
     return [
         FileInfoResponse(
             id=str(r.id),
@@ -942,7 +969,9 @@ async def permanently_delete_file(
     if not file_record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
 
-    await require_permission(db, user, "file", file_record.id, "editor", include_deleted=True)
+    decision = await require_action(
+        db, user, "file", file_record.id, "permanent_delete", include_deleted=True
+    )
     if not file_record.is_deleted:
         raise HTTPException(status.HTTP_409_CONFLICT, "Move file to trash before permanent deletion")
 
@@ -957,6 +986,20 @@ async def permanently_delete_file(
     if hold_result.scalar_one_or_none():
         raise HTTPException(status.HTTP_409_CONFLICT, "File is under legal hold and cannot be permanently deleted")
 
+    db.add(
+        models.AuditEntry(
+            user_id=user.id,
+            action="file.permanently_deleted",
+            resource_type="file",
+            resource_id=file_record.id,
+            metadata_={
+                "name": file_record.name,
+                "owner_id": str(file_record.uploaded_by),
+                "authorization_source": decision.source,
+            },
+        )
+    )
+    await db.flush()
     file_record.current_version_id = None
     await db.flush()
     await db.execute(delete(FileStar).where(FileStar.file_id == file_id))
@@ -975,7 +1018,14 @@ async def transfer_file_ownership(
 ):
     """Transfer file ownership to another active user."""
     file_record = await get_file_or_404(db, file_id, include_deleted=True)
-    await require_permission(db, user, "file", file_record.id, "manager", include_deleted=True)
+    await require_action(
+        db,
+        user,
+        "file",
+        file_record.id,
+        "transfer_ownership",
+        include_deleted=True,
+    )
     target_result = await db.execute(
         select(User).where(and_(User.id == data.new_owner_id, User.is_active == True))  # noqa: E712
     )
@@ -1006,7 +1056,7 @@ async def download_file(
 ):
     """Stream file from MinIO with Content-Disposition header."""
     file_record = await get_file_or_404(db, file_id, for_update=True)
-    await require_permission(db, user, "file", file_record.id, "downloader")
+    await require_action(db, user, "file", file_record.id, "download")
 
     if not file_record.current_version_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No current version")
@@ -1051,7 +1101,7 @@ async def get_file_info(
 ):
     """Return file metadata without downloading."""
     file_record = await get_file_or_404(db, file_id, include_deleted=True)
-    await require_permission(db, user, "file", file_record.id, "viewer", include_deleted=True)
+    await require_action(db, user, "file", file_record.id, "view", include_deleted=True)
     return file_info_response(file_record)
 
 
@@ -1063,7 +1113,7 @@ async def get_file_barcode(
 ):
     """Return barcode metadata and QR display SVG for a file."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "viewer")
+    await require_action(db, user, "file", file_record.id, "view")
     return barcode_response(file_record)
 
 
@@ -1113,7 +1163,7 @@ async def list_versions(
 ):
     """List all versions of a file."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_id, "viewer")
+    await require_action(db, user, "file", file_id, "view")
     result = await db.execute(
         select(FileVersion, User)
         .join(User, User.id == FileVersion.created_by_id)
@@ -1133,7 +1183,7 @@ async def upload_new_version(
 ):
     """Upload a new version of an existing file."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "editor")
+    await require_action(db, user, "file", file_record.id, "upload_version")
 
     contents = await file.read()
     if len(contents) > MAX_FILE_SIZE:
@@ -1290,7 +1340,7 @@ async def rename_file(
 ):
     """Rename a file."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "editor")
+    await require_action(db, user, "file", file_record.id, "rename")
     file_record.name = data.name
     await db.commit()
     await db.refresh(file_record)
@@ -1318,9 +1368,9 @@ async def move_file(
 ):
     """Move file to another folder."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "editor")
+    await require_action(db, user, "file", file_record.id, "move")
     await get_folder_or_404(db, data.folder_id)
-    await require_permission(db, user, "folder", data.folder_id, "contributor")
+    await require_action(db, user, "folder", data.folder_id, "move_into")
     file_record.folder_id = data.folder_id
     await db.commit()
     await db.refresh(file_record)
@@ -1347,7 +1397,7 @@ async def soft_delete_file(
 ):
     """Soft-delete a file (move to trash)."""
     file_record = await get_file_or_404(db, file_id, for_update=True)
-    await require_permission(db, user, "file", file_record.id, "editor")
+    await require_action(db, user, "file", file_record.id, "trash")
     # Check for active legal holds — file under litigation cannot be deleted
     hold_result = await db.execute(
         select(LegalHold).where(
@@ -1379,7 +1429,7 @@ async def restore_file(
     file_record = result.scalar_one_or_none()
     if not file_record:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
-    await require_permission(db, user, "file", file_record.id, "editor", include_deleted=True)
+    await require_action(db, user, "file", file_record.id, "restore", include_deleted=True)
     file_record.is_deleted = False
     file_record.deleted_at = None
     file_record.lifecycle_state = "active"
@@ -1397,7 +1447,7 @@ async def get_preview_url(
 ):
     """Get an authenticated API URL for previewable images and PDFs."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "viewer")
+    await require_action(db, user, "file", file_record.id, "preview")
 
     await get_current_version_or_404(db, file_record)
     await enforce_data_protection_policy(db, file_record.id, "preview")
@@ -1414,7 +1464,7 @@ async def preview_file_content(
 ):
     """Stream previewable file content through the API without exposing MinIO."""
     file_record = await get_file_or_404(db, file_id)
-    await require_permission(db, user, "file", file_record.id, "viewer")
+    await require_action(db, user, "file", file_record.id, "preview")
 
     version = await get_current_version_or_404(db, file_record)
     await enforce_data_protection_policy(db, file_record.id, "preview")

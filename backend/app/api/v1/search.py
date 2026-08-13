@@ -18,6 +18,9 @@ from app.services.permissions import filter_accessible_files
 router = APIRouter(prefix="/search", tags=["search"])
 logger = logging.getLogger(__name__)
 
+SEARCH_AUTH_BATCH_SIZE = 100
+SEARCH_AUTH_CANDIDATE_LIMIT = 1000
+
 
 class SearchResultItem(BaseModel):
     id: str
@@ -35,6 +38,7 @@ class SearchResultItem(BaseModel):
 class SearchResponse(BaseModel):
     items: list[SearchResultItem]
     total: int
+    total_is_exact: bool = True
     query: str
 
 
@@ -92,7 +96,7 @@ async def _postgres_search(
     page: int,
     size: int,
     user: User,
-) -> tuple[list[dict], int]:
+) -> tuple[list[dict], int, bool]:
     """Fallback PostgreSQL ILIKE search for when OpenSearch is unavailable."""
     filters = [FileRecord.is_deleted == False]
     if q:
@@ -124,11 +128,32 @@ async def _postgres_search(
         "modified": FileRecord.updated_at,
     }.get(sort, FileRecord.updated_at.desc())
 
-    candidate_limit = min(1000, page * size * 5)
-    result = await db.execute(
-        select(FileRecord).where(and_(*filters)).order_by(order_col).limit(candidate_limit)
-    )
-    records = await filter_accessible_files(db, user, result.scalars().all())
+    records: list[FileRecord] = []
+    candidate_count = 0
+    total_is_exact = False
+    while candidate_count < SEARCH_AUTH_CANDIDATE_LIMIT:
+        batch_size = min(
+            SEARCH_AUTH_BATCH_SIZE,
+            SEARCH_AUTH_CANDIDATE_LIMIT - candidate_count,
+        )
+        # Fetch one look-ahead row so reaching the cap never masquerades as an
+        # exact result count.
+        result = await db.execute(
+            select(FileRecord)
+            .where(and_(*filters))
+            .order_by(order_col)
+            .offset(candidate_count)
+            .limit(batch_size + 1)
+        )
+        raw_batch = list(result.scalars().all())
+        has_more = len(raw_batch) > batch_size
+        candidate_batch = raw_batch[:batch_size]
+        records.extend(await filter_accessible_files(db, user, candidate_batch))
+        candidate_count += len(candidate_batch)
+        if not has_more:
+            total_is_exact = True
+            break
+
     total = len(records)
     skip = (page - 1) * size
     records = records[skip : skip + size]
@@ -148,7 +173,7 @@ async def _postgres_search(
         }
         for r in records
     ]
-    return items, total
+    return items, total, total_is_exact
 
 
 @router.post("/saved", response_model=SavedSearchResponse, status_code=201)
@@ -256,36 +281,71 @@ async def search(
             if type and type != "folder":
                 mime_type_filter = type if "/" in type else f"{type}/"
 
-            os_results, os_total = await search_files(
-                client=client,
-                q=q,
-                mime_type=mime_type_filter,
-                workspace_id=workspace or None,
-                folder_id=folder or None,
-                tags=tags_list,
-                size_min=size_min,
-                size_max=size_max,
-                date_from=date_from.isoformat() if date_from else None,
-                date_to=date_to.isoformat() if date_to else None,
-                sort=sort,
-                page=page,
-                size=size,
-            )
-            os_ids: list[uuid.UUID] = []
-            for result_item in os_results:
-                try:
-                    os_ids.append(uuid.UUID(result_item["id"]))
-                except (KeyError, ValueError):
-                    continue
-            allowed_ids: set[str] = set()
-            if os_ids:
-                record_result = await db.execute(select(FileRecord).where(FileRecord.id.in_(os_ids)))
-                allowed_records = await filter_accessible_files(db, user, record_result.scalars().all())
-                if owner:
-                    allowed_records = [record for record in allowed_records if str(record.uploaded_by) == owner]
-                allowed_ids = {str(record.id) for record in allowed_records}
-            filtered_results = [result_item for result_item in os_results if result_item.get("id") in allowed_ids]
-            if filtered_results:
+            authorized_results: list[dict] = []
+            candidate_count = 0
+            total_is_exact = False
+            raw_page = 1
+            while candidate_count < SEARCH_AUTH_CANDIDATE_LIMIT:
+                raw_results, os_total = await search_files(
+                    client=client,
+                    q=q,
+                    mime_type=mime_type_filter,
+                    workspace_id=workspace or None,
+                    folder_id=folder or None,
+                    tags=tags_list,
+                    size_min=size_min,
+                    size_max=size_max,
+                    date_from=date_from.isoformat() if date_from else None,
+                    date_to=date_to.isoformat() if date_to else None,
+                    sort=sort,
+                    page=raw_page,
+                    size=SEARCH_AUTH_BATCH_SIZE,
+                )
+                remaining = SEARCH_AUTH_CANDIDATE_LIMIT - candidate_count
+                raw_results = raw_results[:remaining]
+                candidate_count += len(raw_results)
+
+                os_ids: list[uuid.UUID] = []
+                for result_item in raw_results:
+                    try:
+                        os_ids.append(uuid.UUID(result_item["id"]))
+                    except (KeyError, ValueError):
+                        continue
+                allowed_ids: set[str] = set()
+                if os_ids:
+                    record_result = await db.execute(
+                        select(FileRecord).where(
+                            FileRecord.id.in_(os_ids),
+                            FileRecord.is_deleted == False,  # noqa: E712
+                        )
+                    )
+                    allowed_records = await filter_accessible_files(
+                        db, user, record_result.scalars().all()
+                    )
+                    if owner:
+                        allowed_records = [
+                            record
+                            for record in allowed_records
+                            if str(record.uploaded_by) == owner
+                        ]
+                    allowed_ids = {str(record.id) for record in allowed_records}
+                authorized_results.extend(
+                    result_item
+                    for result_item in raw_results
+                    if result_item.get("id") in allowed_ids
+                )
+
+                if not raw_results or (
+                    os_total is not None and candidate_count >= os_total
+                ) or len(raw_results) < SEARCH_AUTH_BATCH_SIZE:
+                    total_is_exact = True
+                    break
+                raw_page += 1
+
+            if candidate_count:
+                accessible_total = len(authorized_results)
+                skip = (page - 1) * size
+                page_results = authorized_results[skip : skip + size]
                 items = [
                     SearchResultItem(
                         id=r["id"], name=r["name"], mime_type=r["mime_type"],
@@ -293,10 +353,15 @@ async def search(
                         workspace_id=r["workspace_id"], created_at=r["created_at"],
                         updated_at=r["updated_at"],
                     )
-                    for r in filtered_results
+                    for r in page_results
                 ]
-                return SearchResponse(items=items, total=len(filtered_results), query=q)
-            logger.info("OpenSearch returned no accessible results; falling back to PostgreSQL")
+                return SearchResponse(
+                    items=items,
+                    total=accessible_total,
+                    total_is_exact=total_is_exact,
+                    query=q,
+                )
+            logger.info("OpenSearch returned no results; falling back to PostgreSQL")
         except Exception:
             logger.warning("OpenSearch search failed; falling back to PostgreSQL", exc_info=True)
         finally:
@@ -304,8 +369,13 @@ async def search(
                 await client.close()
 
     # PostgreSQL fallback
-    items_dict, total = await _postgres_search(
+    items_dict, total, total_is_exact = await _postgres_search(
         db, q, type, owner, folder, size_min, size_max, date_from, date_to, sort, page, size, user
     )
     items = [SearchResultItem(**r) for r in items_dict]
-    return SearchResponse(items=items, total=total, query=q)
+    return SearchResponse(
+        items=items,
+        total=total,
+        total_is_exact=total_is_exact,
+        query=q,
+    )

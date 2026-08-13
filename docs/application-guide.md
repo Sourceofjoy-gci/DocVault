@@ -21,7 +21,7 @@ After login, the application opens into the protected DocuVault shell. The sideb
 - My Files: the main document library.
 - Shared with Me: files shared with the current user.
 - Starred: files the user has marked for quick access.
-- Trash: soft-deleted files and folders that can be restored or permanently removed.
+- Trash: soft-deleted files and folders that can be restored; only a System Administrator can permanently remove them.
 - Developer: API token management.
 - Webhooks: outbound event delivery configuration.
 
@@ -75,7 +75,7 @@ The My Files view lets users work with this hierarchy:
 - Transfer ownership.
 - Delete items into trash.
 - Restore deleted items.
-- Permanently delete trashed items.
+- Permanently delete trashed items when signed in as a System Administrator.
 
 Folder APIs return paginated contents so the UI can load file and folder lists without fetching the entire repository at once.
 
@@ -153,6 +153,18 @@ The permissions system supports:
 The Shared with Me page lists files shared with the current user. The Share dialog and Permissions panel provide the UI for managing access on individual resources.
 
 Ownership transfer is separate from sharing. Files and folders can be reassigned to another owner when responsibility moves from one user to another.
+
+## Role- and Station-Based Document Access
+
+Ordinary ownership, workspace membership, group membership, explicit sharing, and folder inheritance continue to control repository access. An action-aware overlay adds these approved scopes for existing uploaded documents:
+
+- System Administrator, Master, and Deputy Master can discover, preview, download, upload versions, rename, move, share, trash, and restore uploaded documents across the platform.
+- System Administrator alone can permanently delete files and folders. Legal holds, quarantine, lifecycle, retention, and data-protection restrictions remain effective.
+- Assistant Master receives the approved management actions inside assigned Region / Office estate roots and their descendants. The available stations are Mbabane, Manzini, Nhlangano, Siteki, Lobamba, Siphofaneni, Simunye, Hlathikhulu, and Pigg's Peak, and multiple stations can be assigned.
+- Blank or invalid estate station metadata grants no automatic Assistant Master access. Existing creator or explicit individual access remains available so an authorized user can correct the metadata.
+- Explicit shares remain usable outside station scope and appear in Shared with Me. Automatic role or station access does not grant ownership transfer, new-file upload, version restore, barcode/tag/metadata changes, or estate-workflow mutations.
+
+System Administrators manage station assignments from **Admin > Users**. Select an active user, choose the complete set under **Station Assignments**, and select **Save Station Assignments**. Assignments affect automatic access only while the user has the Assistant Master role; removing an assignment takes effect on the next request.
 
 ## Collaboration
 
@@ -366,7 +378,7 @@ The default Docker Compose stack includes:
 
 Most operations require authentication. Beyond that, access is controlled by resource permissions, ownership, group membership, and administrative role.
 
-The system distinguishes resource-level access from operational controls. For example, a user might have permission to view a file, but a data protection policy can still disable preview or download. A legal hold can stop disposal even if the retention period has expired. Quarantine can restrict a version while the rest of the file record remains visible.
+The system distinguishes ordinary resource permissions, automatic role/station document actions, and operational controls. A user might be able to view a file through any one of the first two layers, while a data protection policy can still disable preview or download. A legal hold can stop disposal even if the retention period has expired. Quarantine can restrict a version while the rest of the file record remains visible.
 
 This layered model is important: DocuVault does not treat "can see file" as equivalent to "can do anything with file."
 

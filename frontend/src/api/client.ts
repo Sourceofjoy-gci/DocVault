@@ -83,6 +83,7 @@ export const usersApi = {
 
 export const rbacApi = {
   roles: () => api.get('/api/v1/rbac/roles'),
+  stations: () => api.get('/api/v1/rbac/stations'),
   permissions: () => api.get('/api/v1/rbac/permissions'),
   current: () => api.get('/api/v1/rbac/me'),
   check: (permissionKey: string) => api.get('/api/v1/rbac/check', { params: { permission_key: permissionKey } }),
@@ -90,6 +91,8 @@ export const rbacApi = {
     api.post(`/api/v1/rbac/users/${userId}/roles`, { role_slug: roleSlug }),
   removeRole: (userId: string, roleSlug: string) =>
     api.delete(`/api/v1/rbac/users/${userId}/roles/${roleSlug}`),
+  replaceUserStations: (userId: string, stationIds: string[]) =>
+    api.put(`/api/v1/rbac/users/${userId}/stations`, { station_ids: stationIds }),
   matrix: () => api.get('/api/v1/rbac/matrix'),
   updateRolePermissions: (roleSlug: string, permissionKeys: string[]) =>
     api.patch(`/api/v1/rbac/roles/${roleSlug}/permissions`, { permission_keys: permissionKeys }),

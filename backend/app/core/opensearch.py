@@ -128,7 +128,7 @@ async def search_files(
     sort: str = "relevance",
     page: int = 1,
     size: int = 20,
-) -> tuple[list[dict], int]:
+) -> tuple[list[dict], int | None]:
     """Search files and return (results, total)."""
     await ensure_index(client)
 
@@ -197,13 +197,19 @@ async def search_files(
     from_offset = (page - 1) * size
     result = await client.search(
         index=INDEX_NAME,
-        body={"query": query, "sort": sort_spec, "from": from_offset, "size": size},
+        body={
+            "query": query,
+            "sort": sort_spec,
+            "from": from_offset,
+            "size": size,
+            "track_total_hits": True,
+        },
     )
 
     hits = result.get("hits", {})
     total = hits.get("total", {})
     if isinstance(total, dict):
-        total_count = total.get("value", 0)
+        total_count = total.get("value", 0) if total.get("relation", "eq") == "eq" else None
     else:
         total_count = total
 

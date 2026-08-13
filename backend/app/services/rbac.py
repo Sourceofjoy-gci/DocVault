@@ -13,6 +13,7 @@ from sqlalchemy import and_, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models as models
+from app.services import stations
 
 
 @dataclass(frozen=True)
@@ -280,6 +281,8 @@ async def explicit_role_slugs(db: AsyncSession, user_id: uuid.UUID) -> set[str]:
 async def effective_role_slugs(db: AsyncSession, user) -> set[str]:
     await ensure_default_rbac(db)
     explicit = await explicit_role_slugs(db, user.id)
+    if getattr(user, "role", "") == "admin":
+        return explicit | {"system_administrator"}
     if explicit:
         return explicit
     return set(LEGACY_ROLE_MAP.get(getattr(user, "role", ""), set()))
@@ -321,11 +324,17 @@ async def can_access_estate_file(
     estate_file,
     permission_key: str,
 ) -> bool:
+    roles = await effective_role_slugs(db, user)
+    if permission_key == "file.view":
+        if roles & {"system_administrator", "master", "deputy_master"}:
+            return True
+        if "assistant_master" in roles and await stations.estate_matches_user_stations(db, user.id, estate_file):
+            return True
+
     permissions = await effective_permissions(db, user)
     if permission_key not in permissions:
         return False
 
-    roles = await effective_role_slugs(db, user)
     if roles & ALL_RECORD_ROLES:
         return True
 

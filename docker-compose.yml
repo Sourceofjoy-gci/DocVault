@@ -2,6 +2,12 @@
 services:
   postgres:
     image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+    command:
+      - postgres
+      - -c
+      - max_connections=500
+      - -c
+      - idle_in_transaction_session_timeout=900000
     environment:
       POSTGRES_DB: docuvault
       POSTGRES_USER: docuvault

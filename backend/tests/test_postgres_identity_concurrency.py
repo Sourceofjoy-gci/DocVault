@@ -29,7 +29,7 @@ async def postgres_sessions():
     maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with engine.begin() as connection:
         revision = (await connection.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        assert revision == "026_add_refresh_sessions"
+        assert revision == "029_station_scope_constraints"
         await connection.execute(text(
             "TRUNCATE refresh_sessions, audit_entries, user_roles, role_permissions, "
             "permissions, roles, users CASCADE"
